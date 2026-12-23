@@ -1,5 +1,5 @@
 diff --git a/games/pikmin1/pc_port/pc_window.cpp b/games/pikmin1/pc_port/pc_window.cpp
-index c3f65d3cf..514691e72 100644
+index c3f65d3c..514691e7 100644
 --- a/games/pikmin1/pc_port/pc_window.cpp
 +++ b/games/pikmin1/pc_port/pc_window.cpp
 @@ -4,6 +4,7 @@
