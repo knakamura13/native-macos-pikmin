@@ -4,8 +4,8 @@
     python3 -I fixtures.py list [folder ...]     what is in the memory cards of these folders
     python3 -I fixtures.py make <target folder>  copies one card per story day out of the backups on this Mac
 
-A fixture is a folder that can be used as NECTAR_SAVE_DIR: <name>/card0/Pikmin2_SaveData and its .meta file. The sources are
-only read. Fixtures hold a player's saves, so they never go into git.
+The runner looks for fixtures in $PLAYTEST_HOME/fixtures/saves/p2/<name>/. Each holds the card, its .meta file and a NOTE that
+`playtest list` shows. The sources are only read. Fixtures hold a player's saves, so they never go into git.
 """
 import hashlib
 import pathlib
@@ -65,16 +65,16 @@ def make(target):
             if digest in seen or not used:
                 continue
             seen.add(digest)
-            slot = max(used, key=lambda s: used[s]["saves"])  # the file that was played last
+            slot = max(used, key=lambda s: used[s]["day"])  # the file that goto takes when no slot is named
             best = used[slot]
-            name = "p2-day%02d" % best["day"] + ("-%s-floor%d" % (best["cave"].replace("_", ""), best["floor"] + 1) if best["cave"] else "")
-            folder = target / name / "card0"
+            folder = target / ("day%02d" % best["day"] + ("-in-%s-floor%d" % (best["cave"].replace("_", ""), best["floor"] + 1) if best["cave"] else ""))
             if folder.exists():
                 continue
             folder.mkdir(parents=True)
             shutil.copyfile(card, folder / CARD)
             if (card.parent / META).exists():
                 shutil.copyfile(card.parent / META, folder / META)
+            (folder / "NOTE").write_text(describe(slot, best) + "\n")
             made += 1
     print("%d fixtures made in %s" % (made, target))
 

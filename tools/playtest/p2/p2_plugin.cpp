@@ -81,8 +81,8 @@ extern "C" PT_EXPORT int pt_command(const char* line, char* replyText, size_t ca
 	if (strcasecmp(cmd, "help") == 0) {
 		const int used
 		    = snprintf(replyText, cap,
-		               "goto stage=<area> [day=<n>] [squad=red:40:flower,blue:20] [sun=<0..1>] [at=<x>,<z>] [save=1|2|3|dev]\n"
-		               "goto cave=<cave> [floor=<n>|last] [squad=...] [save=...]\n"
+		               "goto stage=<area> [day=<n>] [squad=red:40:flower,blue:20] [sun=<0..1>] [at=<x>,<z>] [slot=1|2|3|dev]\n"
+		               "goto cave=<cave> [floor=<n>|last] [squad=...] [slot=...]\n"
 		               "goto title|title_menu|options|bonus|high_score|captains|file_select|resume|new_game|map|piklopedia|treasure_hoard\n"
 		               "goto vs_select|battle|challenge_select|challenge [stage_no=<n>] [players=1|2]\n"
 		               "every goto also takes skip=0 to watch the cutscenes on the way\n"

@@ -479,7 +479,7 @@ static void storyJson(Json& json, const Where& at)
 {
 	if (!playData || !at.mSingle || at.mState < 0) return;
 	json.open("save", '{');
-	json.integer("slot", sys->mPlayData ? (int)sys->mPlayData->mFileIndex : -1);
+	json.integer("slot", sys->mPlayData ? (int)sys->mPlayData->mFileIndex + 1 : 0); // as in goto slot=, 0 for none
 	json.integer("pokos", playData->mPokoCount);
 	json.integer("cave_pokos", playData->mCavePokoCount);
 	json.integer("treasures", playData->mTreasureCount);
@@ -539,7 +539,7 @@ void worldTelemetry(Json& json, const Where& at)
 	char raw[96];
 	snprintf(raw, sizeof(raw), "%s/%d", at.mTypeName ? at.mTypeName : "none", at.mState);
 	json.str("scene_raw", raw);
-	json.boolean("loading", isLoading(at));
+	json.boolean("loading", isLoading(at) || jobActive()); // the same in Pikmin 1: a script waits until goto has arrived
 	json.boolean("control", hasControl(at));
 	json.str("movie", movie);
 	json.str("ui", ui);

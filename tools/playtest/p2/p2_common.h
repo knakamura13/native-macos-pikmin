@@ -123,6 +123,7 @@ int findHappa(const char* text); // 0 leaf, 1 bud, 2 flower, or -1
 int findEnemy(const char* text); // EnemyTypeID or -1
 const char* enemyName(int id);   // "Dwarf Red Bulborb"
 bool sameName(const char* a, const char* b); // ignores case, blanks and punctuation
+bool isNamed(const NamedId& entry, const char* text); // its name or one of its aliases
 
 // ------------------------------------------------------------------------ squad
 

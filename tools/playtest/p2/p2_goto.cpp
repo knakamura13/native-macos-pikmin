@@ -88,17 +88,20 @@ static const NamedId kTargets[] = {
 	{ T_Challenge, "challenge", nullptr },
 };
 
-enum { SAVE_Auto = -1, SAVE_Dev = 100 };
+enum { SLOT_Auto = -1, SLOT_Dev = 100 };
+
+enum JobResult { JOB_Running, JOB_Done, JOB_Failed, JOB_Cancelled };
+static const char* const kResults[] = { "running", "done", "failed", "cancelled" };
 
 struct Job {
 	bool mActive;
-	int mResult; // 0 running, 1 done, 2 failed
+	int mResult; // JobResult
 	Target mTarget;
 	char mText[256];
 	char mStep[32];
 	char mNote[200];
-	int mSave;
-	bool mSaveGiven;
+	int mSlot; // file of the memory card, 0 based, or one of the SLOT values
+	bool mSlotGiven;
 	bool mSaveAsked;
 	bool mSaveLoaded;
 	bool mLaunched;
@@ -135,17 +138,16 @@ static void finish(int result, const char* fmt, ...)
 	va_end(ap);
 	gJob.mActive = false;
 	gJob.mResult = result;
-	printf("[playtest] goto %s: %s (%s) after %lu frames, %.1f s\n", gJob.mText, result == 1 ? "done" : "failed", gJob.mNote,
-	       gJob.mFrames, gJob.mSeconds);
+	printf("[playtest] goto %s: %s (%s) after %lu frames, %.1f s\n", gJob.mText, kResults[result], gJob.mNote, gJob.mFrames, gJob.mSeconds);
 	fflush(stdout);
 }
 
-#define DONE(...) finish(1, __VA_ARGS__)
-#define FAIL(...) finish(2, __VA_ARGS__)
+#define DONE(...) finish(JOB_Done, __VA_ARGS__)
+#define FAIL(...) finish(JOB_Failed, __VA_ARGS__)
 
 void jobCancel(const char* why)
 {
-	if (gJob.mActive) FAIL("%s", why);
+	if (gJob.mActive) finish(JOB_Cancelled, "%s", why);
 }
 
 // One press in the menus that the port draws. They read SDL input, and this is
@@ -191,7 +193,7 @@ static void useBlankSave(bool everythingOpen)
 
 static void tickSave(ebi::FileSelect::TMgr* files)
 {
-	if (gJob.mSave == SAVE_Dev || gJob.mTarget == T_NewGame) {
+	if (gJob.mSlot == SLOT_Dev || gJob.mTarget == T_NewGame) {
 		useBlankSave(gJob.mTarget != T_NewGame);
 		gJob.mSaveLoaded = true;
 		return;
@@ -200,24 +202,28 @@ static void tickSave(ebi::FileSelect::TMgr* files)
 	Game::MemoryCard::Mgr* card = sys->mCardMgr;
 	if (!card->isSaveInvalid()) return; // in the game's words: the card thread is busy
 	if (!gJob.mSaveAsked) {
-		int slot = gJob.mSave;
-		for (int i = 0; i < 3 && slot == SAVE_Auto; i++)
-			if (!files->mPlayer.isNewFile(i) && !files->mPlayer.isBrokenFile(i)) slot = i;
-		if (slot == SAVE_Auto) {
-			FAIL("the memory card has no used file; give the run a save fixture or say save=dev");
+		int slot = gJob.mSlot;
+		if (slot == SLOT_Auto) { // the file that is furthest in the story
+			for (int i = 0; i < 3; i++) {
+				if (files->mPlayer.isNewFile(i) || files->mPlayer.isBrokenFile(i)) continue;
+				if (slot == SLOT_Auto || files->mPlayer.mPlayers[i].mDay > files->mPlayer.mPlayers[slot].mDay) slot = i;
+			}
+		}
+		if (slot == SLOT_Auto) {
+			FAIL("the memory card has no used file: give the run a save fixture or say slot=dev");
 			return;
 		}
 		if (files->mPlayer.isNewFile(slot)) {
 			FAIL("file %d of the memory card is empty", slot + 1);
 			return;
 		}
-		gJob.mSave = slot;
+		gJob.mSlot = slot;
 		if (card->loadPlayer(slot)) gJob.mSaveAsked = true;
 		return;
 	}
 	const int status = (int)card->getCardStatus();
 	if (status != MemoryCardMgr::MCS_Ready) {
-		FAIL("file %d did not load, card status %d", gJob.mSave + 1, status);
+		FAIL("file %d did not load, card status %d", gJob.mSlot + 1, status);
 		return;
 	}
 	gJob.mSaveLoaded = true;
@@ -434,7 +440,7 @@ static void tickFileSelect(const Where& at)
 	}
 	ebi::FileSelect::TMgr* files = file->mFSMgr;
 	const int state              = files->getStateID();
-	const bool blank             = gJob.mSave == SAVE_Dev || gJob.mTarget == T_NewGame;
+	const bool blank             = gJob.mSlot == SLOT_Dev || gJob.mTarget == T_NewGame;
 	if (state == ebi::FileSelect::FSSTATE_CardError && !blank) {
 		if (++gJob.mSettle > 60) FAIL("memory card message: the run has no usable Pikmin2_SaveData");
 		return;
@@ -511,7 +517,7 @@ static void tickWorld(const Where& at)
 	}
 }
 
-static bool needsFileSelect() { return gJob.mSaveGiven && !gJob.mSaveLoaded; }
+static bool needsFileSelect() { return gJob.mSlotGiven && !gJob.mSaveLoaded; }
 
 static void tickStory(const Where& at)
 {
@@ -672,38 +678,40 @@ void jobTelemetry(Json& json)
 	}
 	json.open("job", '{');
 	json.str("cmd", gJob.mText);
-	json.str("status", gJob.mActive ? "running" : gJob.mResult == 1 ? "done" : "failed");
+	json.str("status", kResults[gJob.mResult]);
 	json.str("step", gJob.mStep);
 	json.str("note", gJob.mNote);
 	json.integer("frames", (long)gJob.mFrames);
 	json.num("seconds", gJob.mSeconds, 1);
 	json.close('}');
+	// The runner ends the scenario with this text.
+	if (gJob.mResult == JOB_Failed) json.str("goto_error", gJob.mNote);
 }
 
 // ---------------------------------------------------------------------- parsing
 
-static bool parseSave(const char* text)
+static bool parseSlot(const char* text)
 {
-	gJob.mSaveGiven = true;
+	gJob.mSlotGiven = true;
 	if (strcasecmp(text, "dev") == 0) {
-		gJob.mSave = SAVE_Dev;
+		gJob.mSlot = SLOT_Dev;
 		return true;
 	}
 	if (strcasecmp(text, "auto") == 0) {
-		gJob.mSave = SAVE_Auto;
+		gJob.mSlot = SLOT_Auto;
 		return true;
 	}
 	const int file = atoi(text);
 	if (file < 1 || file > 3) return false;
-	gJob.mSave = file - 1;
+	gJob.mSlot = file - 1;
 	return true;
 }
 
 int jobStart(const Args& args, Reply& reply)
 {
-	if (gJob.mActive) return reply.error("a job is still running: goto %s (step %s). Use cancel first", gJob.mText, gJob.mStep);
+	if (gJob.mActive) return reply.retry("another goto is running: %s (step %s)", gJob.mText, gJob.mStep);
 	memset(&gJob, 0, sizeof(gJob));
-	gJob.mSave    = SAVE_Auto;
+	gJob.mSlot    = SLOT_Auto;
 	gJob.mSkip    = args.getInt("skip", 1) != 0;
 	gJob.mDay     = args.getInt("day", 0);
 	gJob.mStage   = args.getInt("stage_no", 1) - 1;
@@ -728,26 +736,25 @@ int jobStart(const Args& args, Reply& reply)
 		gJob.mTarget = T_Stage;
 		gJob.mCourse = findCourse(stage);
 		if (gJob.mCourse < 0) return reply.error("no area named %s", stage);
-	} else if (args.mCount > 1) {
-		for (const auto& target : kTargets) {
-			const char* name = strchr(args.mWord[1], '=') ? nullptr : args.mWord[1];
-			if (sameName(name, target.mName) || (target.mAliases && sameName(name, target.mAliases))) gJob.mTarget = (Target)target.mId;
-		}
+	} else if (args.mCount > 1) { // goto piklopedia, or goto scene=piklopedia
+		const char* name = args.get("scene") ? args.get("scene") : args.mWord[1];
+		for (const auto& target : kTargets)
+			if (isNamed(target, name)) gJob.mTarget = (Target)target.mId;
 	}
 	if (gJob.mTarget == T_None) {
 		gJob.mText[0] = 0;
 		return reply.error("goto needs stage=<area>, cave=<cave> or a screen name. See help");
 	}
 	if (gJob.mDay < 0 || gJob.mDay > 9999) return reply.error("day must be 1 or more");
-	if (const char* save = args.get("save"))
-		if (!parseSave(save)) return reply.error("save is 1, 2, 3, auto or dev");
+	if (const char* slot = args.get("slot"))
+		if (!parseSlot(slot)) return reply.error("slot is 1, 2, 3, auto or dev");
 	if (const char* squad = args.get("squad")) {
 		char why[120];
 		if (!gJob.mSquad.parse(squad, why, sizeof(why))) return reply.error("squad: %s", why);
 	}
 	if (const char* sun = args.get("sun")) {
 		gJob.mSun = strtof(sun, nullptr);
-		if (!(gJob.mSun >= 0.0f && gJob.mSun < 1.0f)) return reply.error("sun is 0 up to 0.999");
+		if (!(gJob.mSun >= 0.0f && gJob.mSun <= 1.0f)) return reply.error("sun is 0 to 1");
 	}
 	if (const char* spot = args.get("at")) {
 		if (sscanf(spot, "%f,%f", &gJob.mAt[0], &gJob.mAt[1]) != 2) return reply.error("at=<x>,<z>");
@@ -797,7 +804,7 @@ int runState(const Args& args, Reply& reply)
 	const char* name = args.word(1);
 	for (const auto& state : kStates) {
 		if (!name || strcasecmp(state.mName, name) != 0) continue;
-		// Extra words are passed on: state piklopedia save=dev
+		// Extra words are passed on: state piklopedia slot=dev
 		char line[512];
 		int used = snprintf(line, sizeof(line), "goto %s", state.mGoto);
 		for (int i = 2; i < args.mCount && used < (int)sizeof(line); i++) used += snprintf(line + used, sizeof(line) - used, " %s", args.mWord[i]);

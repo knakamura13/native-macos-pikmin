@@ -1,0 +1,19 @@
+{
+  "game": "p2",
+  "note": "last floor of Hole of Beasts, beside its geyser",
+  "save": "day14",
+  "steps": [
+    {"command": "goto cave=hole_of_beasts floor=last squad=red:50:flower"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'cave' and cave == 'hole_of_beasts' and floor == floors"},
+    {"capture": "arrived"},
+    {"command": "find geyser", "reply": "\"class\":\"geyser\""},
+    {"command": "watch geyser"},
+    {"command": "near geyser dist=80"},
+    {"wait_until": "watch.dist < 120", "deadline": 5},
+    {"wait": 1},
+    {"capture": "geyser"}
+  ]
+}

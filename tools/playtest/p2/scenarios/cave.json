@@ -1,0 +1,15 @@
+{
+  "game": "p2",
+  "note": "White Flower Garden floor 3 with a chosen squad",
+  "save": "day14",
+  "steps": [
+    {"command": "goto cave=white_flower_garden floor=3 squad=red:30:flower,white:10,purple:5"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'cave' and cave == 'white_flower_garden' and floor == 3 and control"},
+    {"expect": "pikmin.squad == 45 and pikmin.squad_by_colour.white == 10", "within": 3},
+    {"capture": "floor3"},
+    {"command": "find all n=20"}
+  ]
+}

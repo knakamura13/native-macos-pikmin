@@ -1,0 +1,17 @@
+{
+  "game": "p2",
+  "note": "late in the day, then the end of the day",
+  "save": "day14",
+  "steps": [
+    {"command": "goto stage=valley_of_repose squad=red:20 sun=0.9"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'gameplay' and sun >= 0.89 and sun < 0.95"},
+    {"capture": "late"},
+    {"command": "end_day"},
+    {"wait_until": "scene != 'gameplay'", "deadline": 10},
+    {"wait": 3},
+    {"capture": "day_end"}
+  ]
+}

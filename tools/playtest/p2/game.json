@@ -1,0 +1,13 @@
+{
+  "name": "Pikmin 2",
+  "build": "p2",
+  "binaries": ["pikmin2_pc"],
+  "assets": "~/OpenNectar-p2mac/pikmin2/assets",
+  "save_files": ["Pikmin2_SaveData", ".meta_Pikmin2_SaveData"],
+  "settings_file": "pikmin_settings.conf",
+  "settings": {"windowWidth": 1280, "windowHeight": 720, "displayMode": 0, "vsync": 1, "skipHealthSafety": 1},
+  "buttons": {"Z": 10, "L": 9, "R": "rt"},
+  "log_fatal": ["\\[PC Port\\] GL Error"],
+  "log_ignore": [],
+  "boot": []
+}

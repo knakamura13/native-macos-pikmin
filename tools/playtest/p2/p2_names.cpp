@@ -176,7 +176,7 @@ bool sameName(const char* a, const char* b)
 	}
 }
 
-static bool matches(const NamedId& entry, const char* text)
+bool isNamed(const NamedId& entry, const char* text)
 {
 	if (sameName(entry.mName, text)) return true;
 	char alias[64];
@@ -194,7 +194,7 @@ static const NamedId* find(const NamedId* table, int count, const char* text)
 {
 	if (!text || !*text) return nullptr;
 	for (int i = 0; i < count; i++)
-		if (matches(table[i], text)) return &table[i];
+		if (isNamed(table[i], text)) return &table[i];
 	return nullptr;
 }
 
@@ -254,7 +254,7 @@ u32 findCave(const char* text)
 	for (const auto& cave : kCaves) {
 		char id[5];
 		const NamedId entry = { 0, cave.mName, cave.mAliases };
-		if (matches(entry, text) || (text && strcasecmp(caveIdText(cave.mId, id), text) == 0)) return cave.mId;
+		if (isNamed(entry, text) || (text && strcasecmp(caveIdText(cave.mId, id), text) == 0)) return cave.mId;
 	}
 	return 0;
 }

@@ -603,7 +603,7 @@ static int setValue(const Where& at, const Args& args, Reply& reply)
 {
 	const char* what = args.word(1);
 	float value      = 0.0f;
-	if (!what || !args.number(args.mCount - 1, &value)) return reply.error("set day|pokos|hp|spicy|bitter|stored <colour> <n>");
+	if (!what || !args.number(args.mCount - 1, &value)) return reply.error("set day|pokos|spicy|bitter|stored <colour> <n>");
 	if (!at.mSingle && !at.mVs) return reply.error("no game is running");
 	if (at.mState < 0 || !playData) return reply.retry("the game is still loading");
 	if (strcasecmp(what, "day") == 0) {
@@ -615,10 +615,6 @@ static int setValue(const Where& at, const Args& args, Reply& reply)
 		playData->mSprayCount[0] = (int)value;
 	} else if (strcasecmp(what, "bitter") == 0) {
 		playData->mSprayCount[1] = (int)value;
-	} else if (strcasecmp(what, "hp") == 0) {
-		Navi* navi = activeNavi(at);
-		if (!navi) return reply.retry("no captain yet");
-		navi->mHealth = value;
 	} else if (strcasecmp(what, "stored") == 0) {
 		const int kind = findColour(args.word(2));
 		if (kind < 0 || kind >= StoredPikiCount) return reply.error("set stored <red|yellow|blue|purple|white> <n>");
@@ -718,7 +714,8 @@ const char* actionHelp()
 	       "spawn <enemy> [dist=150]  /  spawn pellet <colour> <1|5|10|20>  /  spawn treasure <name>\n"
 	       "collect  # the nearest treasure goes to the ship or the pod\n"
 	       "waterwraith <seconds>  # when it falls\n"
-	       "sun <0..1>  /  endday  /  set day|pokos|hp|spicy|bitter <n>  /  set stored <colour> <n>\n"
+	       "sun <0..1>  /  end_day  /  health <points>\n"
+	       "set day|pokos|spicy|bitter <n>  /  set stored <colour> <n>\n"
 	       "unlock areas|onions|sprays|kit|captains|cutscenes|piklopedia|treasures|all\n"
 	       "open pause|onion <colour>|ship|cave [name]|hole|geyser\n"
 	       "menu a|b|up|down|left|right|l|r|f1  # menus that the port draws\n"
@@ -749,7 +746,7 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 	}
 
 	static const char* const kWorldCommands[]
-	    = { "squad", "teleport", "near", "find", "watch", "kill_nearest", "kill", "hurt", "spawn", "collect", "waterwraith", "sun", "endday", "open", "captain" };
+	    = { "squad", "teleport", "near", "find", "watch", "kill_nearest", "kill", "hurt", "spawn", "collect", "waterwraith", "sun", "end_day", "health", "open", "captain" };
 	bool known = false;
 	for (const char* name : kWorldCommands) known = known || strcasecmp(cmd, name) == 0;
 	if (!known) return reply.error("unknown command %s. help lists them", cmd);
@@ -823,13 +820,13 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 	}
 	if (strcasecmp(cmd, "sun") == 0) {
 		float ratio;
-		if (!args.number(1, &ratio) || ratio < 0.0f || ratio >= 1.0f) return reply.error("sun 0 up to 0.999");
+		if (!args.number(1, &ratio) || ratio < 0.0f || ratio > 1.0f) return reply.error("sun 0 to 1");
 		if (!at.mSingle || at.mState != SingleGame::SGS_Game) return reply.error("the sun moves above ground only");
 		TimeMgr* clock = gameSystem->mTimeMgr;
 		clock->setTime(clock->pcDayStartTime() + ratio * (clock->pcDayEndTime() - clock->pcDayStartTime()));
 		return reply.ok("sun %.3f", clock->getSunGaugeRatio());
 	}
-	if (strcasecmp(cmd, "endday") == 0) {
+	if (strcasecmp(cmd, "end_day") == 0) {
 		if (!at.mSingle || at.mState != SingleGame::SGS_Game) return reply.error("a day ends above ground only");
 		if (gameSystem->paused() || screenBusy()) return reply.retry("the game is paused");
 		// The pause menu's "Go to sunset".
@@ -837,6 +834,10 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 		SingleGame::DayEndArg arg(SingleGame::DayEndState::DETYPE_Normal);
 		at.mSingle->mFsm->transit(at.mSingle, SingleGame::SGS_DayEnd, &arg);
 		return reply.ok("the day ends");
+	}
+	if (strcasecmp(cmd, "health") == 0) {
+		if (!args.number(1, &navi->mHealth)) return reply.error("health <points>");
+		return reply.ok("captain health %.0f", navi->mHealth);
 	}
 	if (strcasecmp(cmd, "open") == 0) return openScreen(at, args, reply);
 	if (strcasecmp(cmd, "spawn") == 0) return spawnThing(at, args, reply);
