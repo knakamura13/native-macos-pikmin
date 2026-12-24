@@ -1,0 +1,15 @@
+{
+  "game": "p2",
+  "note": "Treasure Hoard, one step down in the list",
+  "save": "day18",
+  "steps": [
+    {"command": "goto treasure_hoard"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'piklopedia' and ui == 'treasure_hoard' and ui_sel is not None"},
+    {"capture": "treasure_hoard"},
+    {"hold": {"stick": [0, -1]}, "seconds": 2, "until": "changed('ui_sel')"},
+    {"wait": 1},
+    {"capture": "treasure_hoard_down"}
+  ]
+}

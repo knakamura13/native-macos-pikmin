@@ -1,0 +1,14 @@
+{
+  "game": "p2",
+  "note": "2-Player Battle, stage 1, two controllers",
+  "save": "day14",
+  "pads": 2,
+  "steps": [
+    {"command": "goto battle"},
+    {"wait_until": "scene == 'vs_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "scene == 'battle' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'battle' and vs.versus and vs.players == 2 and vs.red > 0 and vs.blue > 0"},
+    {"capture": "battle"}
+  ]
+}

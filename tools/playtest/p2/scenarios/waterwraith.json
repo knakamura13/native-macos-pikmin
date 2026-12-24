@@ -1,0 +1,22 @@
+{
+  "game": "p2",
+  "note": "Submerged Castle floor 1: the Waterwraith falls beside the squad and rolls",
+  "save": "day14",
+  "steps": [
+    {"command": "goto cave=submerged_castle floor=1 squad=blue:30:flower,purple:10:flower"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'cave' and cave == 'submerged_castle' and floor == 1 and control"},
+    {"capture": "landed"},
+    {"command": "unlock cutscenes"},
+    {"command": "waterwraith 1"},
+    {"command": "watch waterwraith"},
+    {"wait": 5},
+    {"capture": "fall"},
+    {"command": "near waterwraith dist=150"},
+    {"press": "L"},
+    {"wait": 1},
+    {"capture": "near"}
+  ]
+}

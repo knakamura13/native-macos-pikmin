@@ -1,0 +1,17 @@
+{
+  "game": "p2",
+  "note": "Hard file, Wistful Wild, 80 purple Pikmin at the Doomsday Apparatus, which the disc calls yoyo_yellow",
+  "save": "day18",
+  "steps": [
+    {"command": "goto stage=wistful_wild hard=1 squad=purple:80:flower"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'gameplay' and course == 'wistful_wild' and save.hard and pikmin.squad_by_colour.purple == 80"},
+    {"command": "find treasure"},
+    {"command": "near yoyo_yellow dist=120"},
+    {"press": "L"},
+    {"wait": 1},
+    {"capture": "doomsday"}
+  ]
+}

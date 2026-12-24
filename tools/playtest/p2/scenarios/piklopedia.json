@@ -1,0 +1,18 @@
+{
+  "game": "p2",
+  "note": "Piklopedia that lists exactly three creatures, two steps to the right",
+  "save": "day14",
+  "steps": [
+    {"command": "goto piklopedia creatures=red_bulborb,dwarf_red_bulborb,honeywisp"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'piklopedia' and ui == 'piklopedia' and ui_sel is not None"},
+    {"capture": "piklopedia"},
+    {"hold": {"stick": [1, 0]}, "seconds": 2, "until": "changed('ui_sel')"},
+    {"wait": 1},
+    {"capture": "second"},
+    {"hold": {"stick": [1, 0]}, "seconds": 2, "until": "changed('ui_sel')"},
+    {"wait": 1},
+    {"capture": "third"}
+  ]
+}
