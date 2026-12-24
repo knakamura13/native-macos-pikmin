@@ -171,6 +171,9 @@ void moveCaptain(const Where& at, float x, float z, bool withSquad)
 
 // --------------------------------------------------------------- object finder
 
+// The game keeps plants with its enemies. The ids are those of p2_names.cpp.
+static bool isPlant(int id) { return id == 0 || (id >= 46 && id <= 52) || id == 80 || id == 81 || (id >= 85 && id <= 92); }
+
 struct Thing {
 	Creature* mCreature;
 	const char* mClass;
@@ -255,7 +258,7 @@ static void collectThings(const Where& at)
 		{
 			EnemyBase* enemy = it.getObject();
 			const int id     = enemy->getEnemyTypeID();
-			if (Thing* t = addThing(enemy, "enemy", enemyName(id))) {
+			if (Thing* t = addThing(enemy, isPlant(id) ? "plant" : "enemy", enemyName(id))) {
 				t->mId     = id;
 				t->mHp     = enemy->mHealth;
 				t->mHpMax  = enemy->mMaxHealth;
@@ -349,7 +352,7 @@ static bool wanted(const Thing& t, const char* what)
 	if (!what || strcasecmp(what, "all") == 0) return true;
 	if (sameName(t.mClass, what) || sameName(t.mName, what)) return true;
 	if (sameName(what, "item")) return strcmp(t.mClass, "enemy") != 0;
-	if (strcmp(t.mClass, "enemy") == 0) return t.mId == findEnemy(what);
+	if (strcmp(t.mClass, "enemy") == 0 || strcmp(t.mClass, "plant") == 0) return t.mId == findEnemy(what);
 	if (strcmp(t.mClass, "cave") == 0) return caveName(findCave(what)) && sameName(caveName(findCave(what)), t.mName);
 	if (strcmp(t.mClass, "onion") == 0) return t.mId == findColour(what);
 	return false;
@@ -524,7 +527,7 @@ static int spawnThing(const Where& at, const Args& args, Reply& reply)
 static int hurtThing(const Where& at, Thing* t, float damage, Reply& reply)
 {
 	Navi* navi = activeNavi(at);
-	if (strcmp(t->mClass, "enemy") == 0) {
+	if (strcmp(t->mClass, "enemy") == 0 || strcmp(t->mClass, "plant") == 0) {
 		EnemyBase* enemy = static_cast<EnemyBase*>(t->mCreature);
 		if (damage < 0.0f) damage = enemy->mHealth + 1.0f;
 		enemy->addDamage(damage, 1.0f);
@@ -885,6 +888,11 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 		const float dist = args.get("dist") ? strtof(args.get("dist"), nullptr) : 60.0f;
 		Vector3f spot    = spotBeside(t->mPos, dist, navi->getPosition());
 		moveCaptain(at, spot.x, spot.z, true);
+		// He looks at his cursor, so turn both. L then turns the camera as well.
+		navi->mFaceDir   = atan2f(t->mPos.x - spot.x, t->mPos.z - spot.z);
+		Vector3f& cursor = navi->mWhistle->mNaviOffsetVec;
+		const float away = sqrtf(cursor.x * cursor.x + cursor.z * cursor.z);
+		cursor           = Vector3f(away * sinf(navi->mFaceDir), 0.0f, away * cosf(navi->mFaceDir));
 		return reply.ok("beside %s at %.0f, %.0f", t->mName, t->mPos.x, t->mPos.z);
 	}
 	if (strcasecmp(cmd, "squad") == 0) {
@@ -901,7 +909,9 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 			snprintf(text, sizeof(text), "%s:%s:%s", args.word(first), args.word(first + 1) ? args.word(first + 1) : "0",
 			         args.word(first + 2) ? args.word(first + 2) : "leaf");
 		if (!squad.parse(text, why, sizeof(why))) return reply.error("squad: %s", why);
-		if (!add) dismissSquad(at);
+		// A Pikmin born in the frame of a death reuses its object, and the game
+		// thread then never returns. So the new squad comes with the next try.
+		if (!add && dismissSquad(at) > 0) return reply.retry("the old squad is leaving");
 		const int born = spawnSquad(at, squad);
 		if (born < squad.mTotal) return reply.error("only %d of %d were born, the field is full", born, squad.mTotal);
 		return reply.ok("%d Pikmin born", born);

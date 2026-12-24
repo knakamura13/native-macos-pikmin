@@ -15,6 +15,7 @@
     {"wait": 5},
     {"capture": "fall"},
     {"command": "near waterwraith dist=150"},
+    {"press": "L"},
     {"wait": 1},
     {"capture": "near"}
   ]

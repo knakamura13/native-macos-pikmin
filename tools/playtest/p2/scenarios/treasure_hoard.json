@@ -8,7 +8,7 @@
     {"wait_until": "job.status == 'done'", "deadline": 30},
     {"expect": "scene == 'piklopedia' and ui == 'treasure_hoard' and ui_sel is not None"},
     {"capture": "treasure_hoard"},
-    {"press": "DOWN", "until": "changed('ui_sel')", "times": 3},
+    {"hold": {"stick": [0, -1]}, "seconds": 2, "until": "changed('ui_sel')"},
     {"wait": 1},
     {"capture": "treasure_hoard_down"}
   ]

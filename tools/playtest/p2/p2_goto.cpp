@@ -476,7 +476,7 @@ static void tickMap(const Where& at)
 	setStep("area_map");
 	if (select->mState != SingleGame::SelectState::SELECTSTATE_Draw || !select->mWMapHeap) return;
 	if (gJob.mTarget == T_Map || gJob.mTarget == T_Resume) {
-		if (++gJob.mSettle > 60) DONE("area map");
+		if (++gJob.mSettle > 180) DONE("area map"); // the areas appear one after the other
 		return;
 	}
 	if (gJob.mTarget == T_Piklopedia || gJob.mTarget == T_TreasureHoard) {
