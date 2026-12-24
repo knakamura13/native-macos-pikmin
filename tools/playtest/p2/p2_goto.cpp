@@ -275,6 +275,7 @@ static void launch(const Where& at)
 	refreshCaptains();
 	const bool world = at.mWorld;
 	if (world) leaveWorld(at);
+	if (gJob.mTarget != T_Cave) playData->clearCurrentCave(); // the save may have been made inside one
 	gJob.mLaunched = true;
 
 	switch (gJob.mTarget) {
