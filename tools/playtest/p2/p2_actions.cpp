@@ -53,35 +53,6 @@ using namespace Game;
 
 // ------------------------------------------------------------------------ squad
 
-void SquadSpec::clear()
-{
-	memset(mCount, 0, sizeof(mCount));
-	mTotal = 0;
-}
-
-bool SquadSpec::parse(const char* text, char* why, size_t cap)
-{
-	char copy[256];
-	snprintf(copy, sizeof(copy), "%s", text);
-	char* save = nullptr;
-	for (char* part = strtok_r(copy, ",", &save); part; part = strtok_r(nullptr, ",", &save)) {
-		char* inner       = nullptr;
-		const char* name  = strtok_r(part, ":", &inner);
-		const char* count = strtok_r(nullptr, ":", &inner);
-		const char* stage = strtok_r(nullptr, ":", &inner);
-		const int kind    = findColour(name);
-		const int happa   = stage ? findHappa(stage) : 0;
-		const int n       = count ? atoi(count) : 0;
-		if (kind < 0) return snprintf(why, cap, "no colour named %s", name ? name : "?"), false;
-		if (happa < 0) return snprintf(why, cap, "%s is not leaf, bud or flower", stage), false;
-		if (n < 1 || n > 500) return snprintf(why, cap, "how many %s? 1 to 500", name), false;
-		mCount[kind][happa] += n;
-		mTotal += n;
-	}
-	if (mTotal == 0) snprintf(why, cap, "write colour:count:leaf|bud|flower, separated by commas");
-	return mTotal > 0;
-}
-
 float groundY(float x, float z)
 {
 	Vector3f pos(x, 0.0f, z);
