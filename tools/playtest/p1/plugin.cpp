@@ -37,10 +37,18 @@
 #include "settings/pc_settings.h"
 #include "system.h"
 #include "teki.h"
+#include "zen/DrawCM.h"
 #include "zen/DrawContainer.h"
+#include "zen/DrawFinalResult.h"
+#include "zen/DrawMenu.h"
+#include "zen/DrawWorldMap.h"
+#include "zen/ogFileChkSel.h"
+#include "zen/ogFileSelect.h"
 #include "zen/ogMenu.h"
 #include "zen/ogMessage.h"
 #include "zen/ogPause.h"
+#include "zen/ogResult.h"
+#include "zen/ogTitle.h"
 #include "zen/ogTutorial.h"
 
 namespace {
@@ -156,31 +164,49 @@ bool mode_is(BaseGameSection* setup, const char* name) { const char* mode = mode
 
 template <typename T> T* window(void** slot) { return slot ? *(T**)slot : nullptr; }
 
-// File statics of newPikiGame.cpp, valid while its section runs.
+// File statics of the section files. Each is only valid while its own section runs.
 struct Windows {
-	void **core, **pause, **menu, **text;
+	void **title, **files, **map;                                  // titles.cpp, cardSelect.cpp, mapSelect.cpp
+	void **core, **pause, **menu, **text;                          // newPikiGame.cpp, level
+	void **challenge, **result, **total, **save;                   // newPikiGame.cpp, day end
 	Windows()
 	{
-		const char* update = "__ZN16RunningModeState6updateERj";
-		core  = pt_static_this(update, "__ZN15GameCoreSection11forceDayEndEv");
-		pause = pt_static_this(update, "__ZN3zen13ogScrPauseMgr6updateEP10Controller");
-		text  = pt_static_this("__ZN16RunningModeState10postRenderER8Graphics", "__ZN3zen15ogScrTutorialMgr4drawER8Graphics");
-		menu  = pt_static_this("__ZN16RunningModeState10postRenderER8Graphics", "__ZN3zen12ogScrMenuMgr4drawER8Graphics");
-		printf("[playtest] p1 windows: core %s, pause %s, menu %s, text %s\n", core ? "found" : "missing", pause ? "found" : "missing",
-		       menu ? "found" : "missing", text ? "found" : "missing");
+		const char* running = "__ZN16RunningModeState6updateERj";
+		const char* render  = "__ZN16RunningModeState10postRenderER8Graphics";
+		const char* dayOver = "__ZN16DayOverModeState6updateERj";
+		title     = pt_static_this("__ZN17TitleSetupSection6updateEv", "__ZN3zen13ogScrTitleMgr6updateEP10Controller");
+		files     = pt_static_this("__ZN22CardSelectSetupSection4drawER8Graphics", "__ZN3zen18ogScrFileChkSelMgr6updateEP10ControllerR13CardQuickInfo");
+		map       = pt_static_this("__ZN21MapSelectSetupSection6updateEv", "__ZN3zen12DrawWorldMap6updateEP10Controller");
+		core      = pt_static_this(running, "__ZN15GameCoreSection11forceDayEndEv");
+		pause     = pt_static_this(running, "__ZN3zen13ogScrPauseMgr6updateEP10Controller");
+		text      = pt_static_this(render, "__ZN3zen15ogScrTutorialMgr4drawER8Graphics");
+		menu      = pt_static_this(render, "__ZN3zen12ogScrMenuMgr4drawER8Graphics");
+		challenge = pt_static_this(dayOver, "__ZN3zen12DrawCMresult6updateEP10Controller");
+		result    = pt_static_this(dayOver, "__ZN3zen14ogScrResultMgr6updateEP10Controller");
+		total     = pt_static_this(dayOver, "__ZN3zen15DrawFinalResult6updateEP10Controller");
+		save      = pt_static_this(dayOver, "__ZN3zen18ogScrFileChkSelMgr6updateEP10ControllerR13CardQuickInfo");
+		const struct { const char* name; void** slot; } all[] = { { "title", title }, { "files", files }, { "map", map }, { "core", core }, { "pause", pause },
+			                                                      { "text", text }, { "menu", menu }, { "challenge", challenge }, { "result", result },
+			                                                      { "total", total }, { "save", save } };
+		for (const auto& window : all) if (!window.slot) printf("[playtest] p1: the %s window was not found in this binary\n", window.name);
 	}
 };
 Windows& windows() { static Windows found; return found; }
 
-// Reads the lines of the open message page. ogScrMessageMgr keeps them private; the prepared strings are
-// what the text panes draw.
+// Private members, read through explicit instantiation, which may name them.
 template <typename Tag, typename Tag::type M> struct Expose { friend typename Tag::type member(Tag) { return M; } };
-struct PageStrings { typedef char (zen::ogScrMessageMgr::*type)[20][0x400]; friend type member(PageStrings); };
-template struct Expose<PageStrings, &zen::ogScrMessageMgr::mFormattedDisplayStrings>;
-struct PageNumber { typedef s16 zen::ogScrMessageMgr::*type; friend type member(PageNumber); };
-template struct Expose<PageNumber, &zen::ogScrMessageMgr::mCurrPageNum>;
-struct PanesInUse { typedef s16 zen::ogScrMessageMgr::*type; friend type member(PanesInUse); };
-template struct Expose<PanesInUse, &zen::ogScrMessageMgr::mActivePaneCount>;
+#define PT_EXPOSE(tag, owner, declaration, name) \
+	struct tag { typedef declaration; friend type member(tag); }; \
+	template struct Expose<tag, &owner::name>
+PT_EXPOSE(PageStrings, zen::ogScrMessageMgr, char (zen::ogScrMessageMgr::*type)[20][0x400], mFormattedDisplayStrings);
+PT_EXPOSE(PageNumber, zen::ogScrMessageMgr, s16 zen::ogScrMessageMgr::*type, mCurrPageNum);
+PT_EXPOSE(PanesInUse, zen::ogScrMessageMgr, s16 zen::ogScrMessageMgr::*type, mActivePaneCount);
+PT_EXPOSE(TitleState, zen::ogScrTitleMgr, zen::ogScrTitleMgr::TitleStatus zen::ogScrTitleMgr::*type, mStatus);
+PT_EXPOSE(TitleMenu, zen::ogScrTitleMgr, zen::DrawMenu* zen::ogScrTitleMgr::*type, mMainMenu);
+PT_EXPOSE(FileState, zen::ogScrFileSelectMgr, zen::ogScrFileSelectMgr::returnStatusFlag zen::ogScrFileSelectMgr::*type, mSelectState);
+PT_EXPOSE(FileSlot, zen::ogScrFileSelectMgr, s16 zen::ogScrFileSelectMgr::*type, mCurrSlotIdx);
+PT_EXPOSE(FileMode, zen::ogScrFileSelectMgr, zen::ogScrFileSelectMgr::FileOperateMode zen::ogScrFileSelectMgr::*type, mOperation);
+PT_EXPOSE(MapMode, zen::DrawWorldMap, int zen::DrawWorldMap::*type, mCurrentMode);
 
 struct TextWindow { int page; char text[2048]; };
 bool read_text(TextWindow& out)
@@ -209,50 +235,104 @@ bool read_text(TextWindow& out)
 
 struct Place { const char *scene, *ui; long selection; };
 
+const char* prompt_name()
+{
+	if (pc_settings_menu_is_open()) return "settings";
+	if (pc_erased_notice_active()) return "erased_notice";
+	if (pc_newgame_prompt_active()) return "new_game_prompt";
+	if (pc_captain_prompt_active()) return "captain_prompt";
+	if (pc_devassign_prompt_active()) return "controller_prompt";
+	if (pc_playercount_prompt_active()) return "player_count_prompt";
+	if (pc_speedrun_intro_active()) return "speedrun_intro";
+	if (pc_randomizer_intro_active()) return "randomizer_intro";
+	return nullptr;
+}
+
+const char* file_window(zen::ogScrFileChkSelMgr* files, long& selection)
+{
+	if (!files) return nullptr;
+	const zen::ogScrFileSelectMgr* list = files->mFileSelectMgr;
+	if (!list || list->*member(FileState()) == zen::ogScrFileSelectMgr::Inactive) return "card_check";
+	selection = list->*member(FileSlot()) + 1;
+	const zen::ogScrFileSelectMgr::FileOperateMode mode = list->*member(FileMode());
+	return mode == zen::ogScrFileSelectMgr::Copy ? "file_copy" : mode == zen::ogScrFileSelectMgr::Delete ? "file_erase" : "files";
+}
+
+Place title_place()
+{
+	Place at = { "title", nullptr, -1 };
+	zen::ogScrTitleMgr* title = window<zen::ogScrTitleMgr>(windows().title);
+	if (!title || title->*member(TitleState()) == zen::ogScrTitleMgr::STATUS_Null) return at;
+	at.ui = "title_menu";
+	if (const zen::DrawMenu* menu = title->*member(TitleMenu())) at.selection = const_cast<zen::DrawMenu*>(menu)->getSelectMenu();
+	return at;
+}
+
+Place map_place()
+{
+	static const char* const kModes[] = { nullptr, "map_unlock", "map", "map_pause", "map_confirm", "diary", "diary", "diary", nullptr };
+	Place at = { "map_select", nullptr, -1 };
+	if (zen::DrawWorldMap* map = window<zen::DrawWorldMap>(windows().map)) {
+		const int mode = map->*member(MapMode());
+		if (mode >= 0 && mode < 9) at.ui = kModes[mode];
+	}
+	return at;
+}
+
+Place level_place(BaseGameSection* setup)
+{
+	Place at = { "gameplay", nullptr, -1 };
+	if (mode_is(setup, "DayOverModeState")) {
+		at.scene = "results";
+		if (window<void>(windows().challenge)) at.ui = "challenge_result";
+		else if (window<void>(windows().result)) at.ui = "day_result";
+		else if (window<void>(windows().total)) at.ui = "final_result";
+		else at.ui = file_window(window<zen::ogScrFileChkSelMgr>(windows().save), at.selection);
+		return at;
+	}
+	if (mode_is(setup, "MessageModeState")) at.scene = "game_over";
+	Navi* navi                = naviMgr ? naviMgr->getNavi() : nullptr;
+	zen::ogScrPauseMgr* pause = window<zen::ogScrPauseMgr>(windows().pause);
+	if (gameflow.mIsTutorialTextActive) {
+		at.ui = "text";
+	} else if (navi && navi->getCurrState() && navi->getCurrState()->getID() == NAVISTATE_Container) {
+		at.ui = "onion_menu";
+	} else if (pause && pause->mIsActive && gameflow.mIsUIOverlayActive) {
+		at.ui        = pause->mState == zen::ogScrPauseMgr::PAUSE_SunsetSubmenu ? "pause_sunset" : pause->mState == zen::ogScrPauseMgr::PAUSE_QuitGameSubmenu ? "pause_quit" : "pause";
+		at.selection = pause->mMainMenu ? pause->mMainMenu->getSelectMenu() : -1;
+	} else if (window<void>(windows().menu)) {
+		at.ui = "map_menu"; // the Y menu: map, controls, area
+	} else if (gameflow.mIsUIOverlayActive) {
+		at.ui = "overlay";
+	}
+	return at;
+}
+
 Place place(BaseGameSection* setup)
 {
-	Place at = { "boot", nullptr, -1 };
+	Place at = { "other", nullptr, -1 };
+	const bool busy = loading();
 	switch (gameflow.mCurrGameSectionID) {
 	case SECTION_NinLogo: at.scene = "boot"; break;
-	case SECTION_Titles: at.scene = "title"; break;
+	case SECTION_Titles: at = busy ? Place { "title", nullptr, -1 } : title_place(); break;
 	case SECTION_MovSample: at.scene = "movie"; break;
 	case SECTION_OnePlayer:
 		switch (gameflow.mNextOnePlayerSectionID) {
 		case ONEPLAYER_GameSetup: at.scene = "boot"; break;
-		case ONEPLAYER_CardSelect: at.scene = "file_select"; break;
+		case ONEPLAYER_CardSelect:
+			at.scene = "file_select";
+			if (!busy) at.ui = file_window(window<zen::ogScrFileChkSelMgr>(windows().files), at.selection);
+			break;
 		case ONEPLAYER_IntroGame: at.scene = "intro"; break;
-		case ONEPLAYER_MapSelect: at.scene = "map_select"; break;
-		case ONEPLAYER_NewPikiGame: at.scene = "gameplay"; break;
+		case ONEPLAYER_MapSelect: at = busy ? Place { "map_select", nullptr, -1 } : map_place(); break;
+		case ONEPLAYER_NewPikiGame: at = setup ? level_place(setup) : Place { "gameplay", nullptr, -1 }; break;
 		case ONEPLAYER_GameExit: at.scene = "exit"; break;
-		default: at.scene = "other"; break;
+		default: break;
 		}
 		break;
-	default: at.scene = "other"; break;
+	default: break;
 	}
-	if (mode_is(setup, "DayOverModeState")) at.scene = "results";
-	else if (mode_is(setup, "MessageModeState")) at.scene = "game_over";
-
-	if (pc_settings_menu_is_open()) at.ui = "settings";
-	else if (pc_erased_notice_active()) at.ui = "erased_notice";
-	else if (pc_newgame_prompt_active()) at.ui = "new_game_prompt";
-	else if (pc_captain_prompt_active()) at.ui = "captain_prompt";
-	else if (pc_devassign_prompt_active()) at.ui = "controller_prompt";
-	else if (pc_playercount_prompt_active()) at.ui = "player_count_prompt";
-	else if (pc_speedrun_intro_active()) at.ui = "speedrun_intro";
-	else if (pc_randomizer_intro_active()) at.ui = "randomizer_intro";
-	else if (setup) {
-		zen::ogScrPauseMgr* pause = window<zen::ogScrPauseMgr>(windows().pause);
-		if (gameflow.mIsTutorialTextActive) at.ui = "text";
-		else if (containerWindow && naviMgr && naviMgr->getNavi() && naviMgr->getNavi()->getCurrState()
-		         && naviMgr->getNavi()->getCurrState()->getID() == NAVISTATE_Container) at.ui = "onion_menu";
-		else if (pause && pause->mIsActive && pause->mState != zen::ogScrPauseMgr::PAUSE_NULL && gameflow.mIsUIOverlayActive) {
-			at.ui        = pause->mState == zen::ogScrPauseMgr::PAUSE_SunsetSubmenu     ? "pause_sunset"
-			             : pause->mState == zen::ogScrPauseMgr::PAUSE_QuitGameSubmenu ? "pause_quit"
-			                                                                          : "pause";
-			at.selection = pause->mState;
-		} else if (window<void>(windows().menu)) at.ui = "map_menu";
-		else if (gameflow.mIsUIOverlayActive) at.ui = "overlay";
-	}
+	if (const char* prompt = prompt_name()) at.ui = prompt;
 	return at;
 }
 
@@ -688,7 +768,7 @@ int pt_telemetry(char* text, size_t cap)
 	json.string("scene_raw", raw);
 	json.boolean("loading", busy || gGoto.phase != GOTO_Idle || gsys->getFade() < 1.0f);
 	json.string("ui", busy ? nullptr : at.ui);
-	if (at.selection >= 0) json.integer("ui_sel", at.selection); else json.null("ui_sel");
+	if (at.ui && at.selection >= 0) json.integer("ui_sel", at.selection); else json.null("ui_sel");
 	if (gGoto.error[0]) json.string("goto_error", gGoto.error);
 
 	const bool story = !busy && gameflow.mCurrGameSectionID == SECTION_OnePlayer && gameflow.mNextOnePlayerSectionID != ONEPLAYER_GameSetup;

@@ -240,7 +240,7 @@ class Permit:
 # ---------------------------------------------------------------------------
 
 class GameProcess:
-    """One game under the core. next_frame() is the only way time passes in it."""
+    """One game under the core. next_frames() is the only way time passes in it."""
 
     def __init__(self, binary, core, cwd, run_dir, plugin=None, env=None, wall_limit=300.0, hang_limit=4.0, on_log=None, boot_hang_limit=20.0):
         self.binary, self.run_dir = pathlib.Path(binary), pathlib.Path(run_dir)
@@ -250,6 +250,7 @@ class GameProcess:
         self.hang = HangJudge(hang_limit)
         self.boot_hang_limit = boot_hang_limit
         self.max_gap = {"cpu": 0.0, "blocked": 0.0}
+        self.cpu_seconds = 0.0
         self.screen, self.screen_checked, self.window_checks = Screen(), 0.0, 0
         self.exit_code = None
         ours, theirs = socket.socketpair()
@@ -334,6 +335,7 @@ class GameProcess:
         if "beat" in message:
             limit = self.boot_hang_limit if self.frame is None or (self.frame.get("st") or {}).get("loading") else None
             reason = self.hang.beat(message, limit)
+            self.cpu_seconds = message.get("cpu", 0.0)
             if self.hang.first_cpu is not None:
                 self.max_gap["cpu"] = max(self.max_gap["cpu"], self.hang.last_cpu - self.hang.first_cpu)
                 self.max_gap["blocked"] = max(self.max_gap["blocked"], self.hang.blocked / 10)
@@ -351,17 +353,29 @@ class GameProcess:
         return None
 
     def next_frame(self):
-        """Lets the game present one frame and returns its message."""
+        return self.next_frames(1)[0]
+
+    def next_frames(self, count):
+        """Lets the game present `count` frames and returns their messages. The game then stands still until the
+        next call, so input always starts at an exact frame. On a busy Mac every wait for the other process
+        costs milliseconds, so a few frames at a time are much faster than one."""
+        frames = []
         if self.frame is not None:
-            self.send("go 1")
+            self.send("go %d" % count)
+        else:
+            count = 1  # the first frame needs no permission
         self.hang.reset(time.monotonic())
         while True:
             while self.inbox:
                 frame = self._dispatch(self.inbox.pop(0))
-                if frame:
-                    self.frame = frame
+                if not frame:
+                    continue
+                self.frame = frame
+                frames.append(frame)
+                self.hang.reset(time.monotonic())
+                if len(frames) == count:
                     self._outside_checks()
-                    return frame
+                    return frames
             if self.log_trip:
                 raise Trip("F11", self.log_trip)
             reason = self.hang.wall(time.monotonic())

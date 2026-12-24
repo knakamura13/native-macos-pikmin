@@ -40,6 +40,8 @@ class Session:
         "wait": (set(), 10), "pads": (set(), 5), "speed": (set(), 5), "fault": (set(), 30),
     }
 
+    BATCH = 3  # frames per tick. Input changes and conditions are looked at every BATCH frames (1/20 s).
+
     def __init__(self, game, buttons, limits=None, run_dir=None, max_captures=60, sheet_every=1.5):
         self.game, self.run_dir = game, run_dir
         self.watch = Watchdog(limits)
@@ -84,10 +86,17 @@ class Session:
         self.sent["keys"] = set(self.keys)
 
     def tick(self):
-        """Lets the game present one frame, then judges it. Everything in a run happens through this."""
+        """Lets the game present BATCH frames and judges each. Everything in a run happens through this."""
         self._send_inputs()
-        frame = self.frame = self.game.next_frame()
-        state = frame.get("st") or {}
+        for frame in self.game.next_frames(self.BATCH):
+            self._judge(frame)
+        if self.watch.time >= self.sheet_due and frame["pic"].get("ok"):
+            self.sheet_due = self.watch.time + self.sheet_every
+            self._grab(320, None)
+        self._collect_shots()
+
+    def _judge(self, frame):
+        self.frame, state, before = frame, frame.get("st") or {}, self.watch.time
         self.state = dict(state, frame=frame["f"], clock=frame["clock"], fps=frame["fps"], pic=frame["pic"], rumble=frame.get("rumble", 0))
         event = self.watch.frame(frame, math.hypot(*self.stick))
         self.state["t"] = self.watch.time
@@ -95,15 +104,11 @@ class Session:
         if event == "sidestep":
             self.note_input("sidestep")
             self.sidestep = 0.6
-        self.sidestep = max(0.0, self.sidestep - 1 / 60)
+        self.sidestep = max(0.0, self.sidestep - (self.watch.time - before))
         if state.get("goto_error"):
             raise ExpectationFailed("goto: " + state["goto_error"])
         if self.step_end is not None and self.watch.time > self.step_end:
             raise Trip("F8", "the step did not finish within its deadline")
-        if self.watch.time >= self.sheet_due and frame["pic"].get("ok"):
-            self.sheet_due = self.watch.time + self.sheet_every
-            self._grab(320, None)
-        self._collect_shots()
 
     def _record(self):
         row = {key: value for key, value in self.state.items() if key not in ("ui_text",)}
@@ -245,7 +250,7 @@ class Session:
             self.watch.press(names, wait, self.state)
             self.note_input("press " + names)
             self._push(controls, True)
-            for _ in range(hold):
+            for _ in range(-(-hold // self.BATCH)):
                 self.tick()
             self._push(controls, False)
             end = self.watch.time + wait
@@ -329,8 +334,7 @@ class Session:
             answer = self.game.wait_for(self.game.replies, self.ids)
             if answer["rc"] != 2:
                 break
-            for _ in range(5):
-                self.tick()
+            self.tick()
         self.note_input("command %s -> %s" % (line, answer["text"].strip()[:200]))
         self.replies.append({"command": line, "rc": answer["rc"], "reply": answer["text"]})
         if answer["rc"] != 0:
