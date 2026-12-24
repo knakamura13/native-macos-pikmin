@@ -36,7 +36,9 @@ static bool loadersBusy()
 
 static void letLoadersWork()
 {
-	if (!gFastLoads || !sys) return;
+	// System::construct makes the game flow last. Before that, the pointers to
+	// the loader and card threads are not set, not even to null.
+	if (!gFastLoads || !sys || !sys->mGameFlow) return;
 	for (int i = 0; i < kLoaderSlices && loadersBusy(); i++) {
 		pc_sched_host_begin();
 		usleep(1000);
