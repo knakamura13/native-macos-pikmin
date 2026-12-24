@@ -2,9 +2,6 @@
 // Interface: tools/playtest/core/playtest_plugin.h. Commands: README.md here.
 #include "p2_common.h"
 
-#include <unistd.h>
-
-#include "Game/MemoryCard/Mgr.h"
 #include "JSystem/JUtility/JUTVideo.h"
 #include "System.h"
 
@@ -27,34 +24,6 @@ struct Inside {
 	~Inside() { gInside = false; }
 };
 
-// ---------------------------------------------------------------------- loaders
-//
-// The game thread keeps the turn except while it sleeps, and the core's virtual
-// clock makes those sleeps free. A loader thread would get a sliver of each
-// frame and one stage would take thousands of frames. So while a load is
-// pending, the game thread steps aside for real time, in short slices.
-
-static const int kLoaderSlices = 200; // of 1 ms, far below the hang limit (F10)
-static bool gFastLoads         = true;
-
-static bool loadersBusy()
-{
-	if (sys->mDvdThread && sys->dvdLoadSyncAllNoBlock() > 0) return true;
-	return sys->mCardMgr && !sys->mCardMgr->isSaveInvalid(); // the game's name for "card thread idle"
-}
-
-static void letLoadersWork()
-{
-	// System::construct makes the game flow last. Before that, the pointers to
-	// the loader and card threads are not set, not even to null.
-	if (!gFastLoads || !sys || !sys->mGameFlow) return;
-	for (int i = 0; i < kLoaderSlices && loadersBusy(); i++) {
-		pc_sched_host_begin();
-		usleep(1000);
-		pc_sched_host_end();
-	}
-}
-
 // ----------------------------------------------------------------- entry points
 
 extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
@@ -72,7 +41,6 @@ extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
 	// ticks long, and JFWDisplay::calcCombinationRatio would add 0 forever.
 	// 670000 is the constructor's own start value.
 	if (sys && JUTVideo::sVideoInterval == 0) JUTVideo::sVideoInterval = 670000;
-	letLoadersWork();
 	jobTick(where());
 	const Where at = where(); // the job may have changed the state
 	Json json(out, cap);
@@ -119,11 +87,6 @@ extern "C" PT_EXPORT int pt_command(const char* line, char* replyText, size_t ca
 		if (!jobActive()) return reply.ok("no job was running");
 		jobCancel("cancelled");
 		return reply.ok("cancelled");
-	}
-	if (strcasecmp(cmd, "loads") == 0) {
-		if (!args.has("fast") && !args.has("slow")) return reply.error("loads fast|slow");
-		gFastLoads = args.has("fast");
-		return reply.ok("loads are %s", gFastLoads ? "fast" : "slow");
 	}
 	return runAction(args, reply, where());
 }

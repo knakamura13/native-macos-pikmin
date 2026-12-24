@@ -810,8 +810,7 @@ const char* actionHelp()
 	       "menu a|b|up|down|left|right|l|r|f1  # menus that the port draws\n"
 	       "captain  # switch captain\n"
 	       "pack <folder name> <RRGGBB>  # writes a custom captain into the run's own game folder\n"
-	       "skip  # skip the running cutscene\n"
-	       "loads fast|slow  # fast (default): the game waits for its loader threads between two frames\n";
+	       "skip  # skip the running cutscene\n";
 }
 
 int runAction(const Args& args, Reply& reply, const Where& at)
