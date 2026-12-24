@@ -1,6 +1,6 @@
 {
   "game": "p2",
-  "note": "boot, load a save, land in Awakening Wood on day 5 with 60 Pikmin, walk",
+  "note": "boot, load a save, land in Awakening Wood on day 5 with 60 Pikmin, walk 300 units",
   "save": "day14",
   "steps": [
     {"command": "goto stage=awakening_wood day=5 squad=red:40:flower,blue:20"},
@@ -10,7 +10,8 @@
     {"expect": "scene == 'gameplay' and course == 'awakening_wood' and day == 5 and control"},
     {"expect": "pikmin.squad == 60 and pikmin.squad_by_colour.red == 40 and pikmin.squad_by_colour.blue == 20", "within": 3},
     {"capture": "landed"},
-    {"hold": {"stick": [0, 1]}, "seconds": 3, "until": "abs(captain.x - 0) > 0 and changed('captain.z')"},
+    {"walk_to": [130, 2735], "tolerance": 25, "deadline": 15},
+    {"expect": "near(130, 2735, 30) and pikmin.squad >= 55", "within": 3},
     {"capture": "walked"}
   ]
 }

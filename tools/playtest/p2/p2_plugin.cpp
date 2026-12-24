@@ -19,6 +19,14 @@ struct Turn {
 	~Turn() { pc_sched_host_begin(); }
 };
 
+// True while the plugin is at work. Leaving a game state can present frames of
+// its own (the file select's forceQuit does), and those call the plugin again.
+static bool gInside = false;
+struct Inside {
+	Inside() { gInside = true; }
+	~Inside() { gInside = false; }
+};
+
 // ---------------------------------------------------------------------- loaders
 //
 // The game thread keeps the turn except while it sleeps, and the core's virtual
@@ -52,6 +60,12 @@ static void letLoadersWork()
 extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
 {
 	if (!out || cap < 64) return 0;
+	static char sLast[16384];
+	if (gInside) {
+		gFrames++;
+		return snprintf(out, cap, "%s", sLast[0] ? sLast : "{}");
+	}
+	Inside inside;
 	Turn turn;
 	gFrames++;
 	// On the virtual clock the first field after JUTVideo's constructor is 0
@@ -71,6 +85,7 @@ extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
 		snprintf(out, cap, "{\"error\":\"telemetry needs %zu bytes\"}", json.mLen);
 		return (int)strlen(out);
 	}
+	snprintf(sLast, sizeof(sLast), "%s", out);
 	return (int)json.mLen;
 }
 
@@ -82,6 +97,8 @@ extern "C" PT_EXPORT int pt_command(const char* line, char* replyText, size_t ca
 	const char* cmd = args.word(0);
 	if (!cmd) return reply.error("empty command");
 
+	if (gInside) return reply.retry("a state change is running");
+	Inside inside;
 	Turn turn;
 	if (strcasecmp(cmd, "help") == 0) {
 		const int used

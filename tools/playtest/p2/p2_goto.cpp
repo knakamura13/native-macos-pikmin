@@ -378,8 +378,9 @@ static void tickTitle(const Where& at)
 	if (at.mState == Title::Section::State_Init || !title->mIsMainActive) return;
 	switch (gJob.mTarget) {
 	case T_Title:
-		if (at.mState == Title::Section::State_MainTitle) DONE("title screen");
-		else FAIL("leave %s first", uiName(at) ? uiName(at) : "this menu");
+		if (at.mState == Title::Section::State_MainTitle) {
+			if (++gJob.mSettle > 120) DONE("title screen"); // it fades in for about 2 s
+		} else FAIL("leave %s first", uiName(at) ? uiName(at) : "this menu");
 		return;
 	case T_TitleMenu:
 		if (title->mMainTitleMgr.mState == ebi::TMainTitleMgr::MainMenu) {
