@@ -34,7 +34,7 @@ from runner.watchdog import LIMITS, LogJudge, Trip, resolve_limits  # noqa: E402
 
 PASS, EXPECTATION, FAILSAFE, CRASH, SETUP = 0, 1, 3, 4, 5
 RESULTS = {PASS: "PASS", EXPECTATION: "EXPECTATION FAILED", FAILSAFE: "FAILSAFE", CRASH: "CRASH", SETUP: "SETUP ERROR"}
-SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every", "msaa"}
+SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every", "msaa", "log_ignore"}
 # These belong to the harness. A run that could set them could leave its folder or lose its guards.
 RESERVED_ENV = ("DYLD_", "PLAYTEST_", "HOME", "TMPDIR", "XDG_", "NECTAR_SAVE_DIR")
 
@@ -189,6 +189,7 @@ def with_options(scenario, options):
         scenario[key] = dict(scenario.get(key, {}), **{name.strip(): value.strip() for name, _, value in pairs})
     scenario["assets"] = options.assets_patch or scenario.get("assets")
     scenario["msaa"] = options.force_msaa or scenario.get("msaa", 0)
+    scenario["log_ignore"] = list(scenario.get("log_ignore", [])) + options.log_ignore
     for name in scenario["env"]:
         if name.startswith(RESERVED_ENV):
             raise SetupError("the variable %s belongs to the harness" % name)
@@ -230,7 +231,7 @@ def play_scenario(label, scenario, play, options):
            "PLAYTEST_MSAA": scenario["msaa"]}
     env.update(config.get("env", {}))
     env.update(scenario.get("env", {}))
-    judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []))
+    judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []) + scenario["log_ignore"])
     before = games.real_data_snapshot()
     permit = Permit()
     process = session = None
@@ -447,6 +448,7 @@ def main():
         sub.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="environment variable of the game")
         sub.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="line of the run's pikmin_settings.conf")
         sub.add_argument("--assets-patch", metavar="DIR", help="files that replace the game data's own; NAME.hide takes NAME away")
+        sub.add_argument("--log-ignore", action="append", default=[], metavar="REGEX", help="log lines that F11 accepts, to look behind a known error")
         sub.add_argument("--force-msaa", type=int, default=0, metavar="N", help="a window with N samples per pixel")
 
     sub = commands.add_parser("run")
