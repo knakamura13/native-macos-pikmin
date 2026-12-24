@@ -673,6 +673,13 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
         # It writes its files into the current directory.
         set_tests_properties(p2_dvd_open_test PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 30)
+        # Card calls against a save folder the system refuses to examine. Same
+        # test source as Pikmin 1 (../../tests).
+        pikmin2_add_host_test(p2_card_folder_error_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/pc_card_folder_error_test.cpp
+            ${PC_PORT_DIR}/dolphin_stubs/card_stubs.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/dolphin_stubs/pc_card_save_root.cpp
+        )
         # Touch control layer: simulated fingers in, PAD_* buttons and stick
         # out. Same test source as Pikmin 1 (../../tests); renderer, window and
         # settings are stubbed, so it needs no GPU, window or art. The layer is
