@@ -188,6 +188,17 @@ class Session:
         options = {key: value for key, value in spec.items() if key != name and key not in COMMON}
         self.run_step(name, spec[name], options, {key: spec[key] for key in COMMON if key in spec})
 
+    def __getattr__(self, name):
+        """Python scenarios: game.press("A", until="...") is the step {"press": "A", "until": "..."}."""
+        if name not in Session.STEPS:
+            raise AttributeError("Session has no %s" % name)
+
+        def step(value, **options):
+            spec = dict(options, **{name: value})
+            check_step(spec, "%s after step %d" % (name, self.step_index), self.button_map)
+            self.step(spec)
+        return step
+
     def run_step(self, name, value, options, common):
         self.step_index += 1
         self.step_name = "%s %s" % (name, value if not isinstance(value, dict) else json.dumps(value))

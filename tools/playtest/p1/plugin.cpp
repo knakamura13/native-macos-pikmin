@@ -449,6 +449,7 @@ void goto_fail(const char* format, ...)
 	printf("[playtest] goto failed: %s\n", gGoto.error);
 }
 
+void goto_redirect();
 void goto_leave()
 {
 	if (gameflow.mCurrGameSectionID != SECTION_OnePlayer) {
@@ -464,9 +465,10 @@ void goto_leave()
 		leave.mParentSection  = setup;
 		setup->mNextModeState = &leave;
 	} else {
-		gameflow.mNextOnePlayerSectionID = ONEPLAYER_CardSelect;
+		// The next idle builds the new section at once, so no later frame could redirect it.
 		Jac_SceneExit(SCENE_Exit, 0);
 		gsys->softReset();
+		return goto_redirect();
 	}
 	gGoto.phase = GOTO_Redirect;
 }
