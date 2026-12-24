@@ -1032,6 +1032,8 @@ static int gCredit = 1; // frames the runner has allowed; the first one is free
 static int64_t gLastFrameReal;
 static double gFps;
 static volatile bool gWaiting; // the game thread waits for the runner
+static struct { double picture, swap, plugin, wait; } gSpent; // real milliseconds since the start, for the verdict
+static double real_ms(void) { return (double)real_now() / 1e6; }
 
 static void set_key(int scancode, bool down)
 {
@@ -1237,9 +1239,11 @@ static void run_channel(void)
 			if (poll(&ready, 1, 0) <= 0) return;
 		}
 		if (used == sizeof(buffer)) used = 0;
+		const double before = real_ms();
 		gWaiting = true;
 		const ssize_t n = read(gFd, buffer + used, sizeof(buffer) - used);
 		gWaiting = false;
+		gSpent.wait += real_ms() - before;
 		if (n < 0 && errno == EINTR) continue;
 		if (n <= 0) _exit(kExitRunnerGone);
 		used += (size_t)n;
@@ -1251,6 +1255,7 @@ static void run_channel(void)
 // ---------------------------------------------------------------------------
 
 static bool gStarted;
+static unsigned gSwapEvery = 10;
 static char gPluginPath[1024];
 static int64_t gStartReal;
 
@@ -1288,9 +1293,16 @@ static void pt_GL_SwapWindow(SDL_Window* window)
 		glClearColor(color[0], color[1], color[2], color[3]);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)fbo);
 	}
+	double before = real_ms();
 	if (gFrame % gSampleEvery == 1 || gSampleEvery == 1) sample_picture();
 	if (gShot.id) take_shot();
-	SDL_GL_SwapWindow(window);
+	gSpent.picture += real_ms() - before;
+	before = real_ms();
+	// Nobody sees the window, and the window server makes a real swap wait. One in gSwapEvery is enough to
+	// keep the driver's frame boundaries; the others only hand the commands to the GPU.
+	if (gFrame % gSwapEvery == 0) SDL_GL_SwapWindow(window);
+	else glFlush();
+	gSpent.swap += real_ms() - before;
 	clock_on_swap();
 	if (gVirtual) audio_run(true);
 	if (gFrame % 30 == 1) check_hidden();
@@ -1303,13 +1315,15 @@ static void pt_GL_SwapWindow(SDL_Window* window)
 	gLastFrameReal = now;
 
 	static char state[32768], line[33500];
+	before     = real_ms();
 	int length = gPluginTelemetry ? gPluginTelemetry(state, sizeof(state)) : 0;
+	gSpent.plugin += real_ms() - before;
 	if (length <= 0 || length >= (int)sizeof(state)) length = snprintf(state, sizeof(state), "null");
 	const double clock = gVirtual ? (double)(gVirtualNow - gTicksStart) / 1e9 : (double)(now - gStartReal) / 1e9;
 	const int n = snprintf(line, sizeof(line),
-	                       "{\"f\":%u,\"clock\":%.4f,\"real\":%.3f,\"fps\":%.1f,\"pic\":{\"ok\":%s,\"n\":%u,\"luma\":%.1f,\"busy\":%.4f,\"diff\":%.4f},\"rumble\":%u,\"st\":%.*s}\n",
+	                       "{\"f\":%u,\"clock\":%.4f,\"real\":%.3f,\"fps\":%.1f,\"pic\":{\"ok\":%s,\"n\":%u,\"luma\":%.1f,\"busy\":%.4f,\"diff\":%.4f},\"rumble\":%u,\"spent\":[%.0f,%.0f,%.0f,%.0f],\"st\":%.*s}\n",
 	                       gFrame, clock, (double)(now - gStartReal) / 1e9, gFps, gPictureOk ? "true" : "false", gSampleCount, gLuma, gBusy,
-	                       gDiff, gRumbles, length, state);
+	                       gDiff, gRumbles, gSpent.picture, gSpent.swap, gSpent.plugin, gSpent.wait, length, state);
 	send_line(line, (size_t)n);
 	gCredit--;
 	run_channel();
@@ -1496,6 +1510,8 @@ __attribute__((constructor)) static void playtest_core_start(void)
 	gTicksStart  = gVirtualNow;
 	gPaceVirtual = gVirtualNow;
 	gPaceReal    = gStartReal;
+	gSwapEvery   = (unsigned)atoi(env("PLAYTEST_SWAP_EVERY", "10"));
+	if (gSwapEvery < 1) gSwapEvery = 1;
 	gPadType     = atoi(env("PLAYTEST_PAD_TYPE", "1"));
 	gPadVendor   = (Uint16)strtol(env("PLAYTEST_PAD_VENDOR", "045e"), NULL, 16);
 	gPadProduct  = (Uint16)strtol(env("PLAYTEST_PAD_PRODUCT", "028e"), NULL, 16);

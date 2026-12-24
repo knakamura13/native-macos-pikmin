@@ -34,7 +34,7 @@ from runner.watchdog import LIMITS, LogJudge, Trip, resolve_limits  # noqa: E402
 
 PASS, EXPECTATION, FAILSAFE, CRASH, SETUP = 0, 1, 3, 4, 5
 RESULTS = {PASS: "PASS", EXPECTATION: "EXPECTATION FAILED", FAILSAFE: "FAILSAFE", CRASH: "CRASH", SETUP: "SETUP ERROR"}
-SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets"}
+SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every"}
 
 
 # -- configuration ---------------------------------------------------------
@@ -174,7 +174,7 @@ def play_scenario(label, scenario, play, options):
 
     speed = options.speed if options.speed is not None else scenario.get("speed", config.get("speed", 4))
     env = {"NECTAR_SAVE_DIR": cwd / "save", "PLAYTEST_SPEED": speed, "PLAYTEST_CLOCK": scenario.get("clock", "virtual"), "PLAYTEST_PADS": scenario.get("pads", 1),
-           "PLAYTEST_PAD_TYPE": scenario.get("pad_type", 1)}
+           "PLAYTEST_PAD_TYPE": scenario.get("pad_type", 1), "PLAYTEST_SWAP_EVERY": scenario.get("swap_every", 10)}
     env.update(config.get("env", {}))
     env.update(scenario.get("env", {}))
     judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []))
@@ -236,7 +236,8 @@ def play_scenario(label, scenario, play, options):
         "replies": session.replies if session else [], "captures": [str(c["png"]) for c in session.captures if c.get("name") and c.get("png")] if session else [],
         "sheet": str(sheet) if sheet else None, "log": str(process.log_path) if process else None,
         "log_tail": process.log_lines[-15:] if process else [], "window_checks": process.window_checks if process else 0,
-        "longest_gap": process.max_gap if process else None, "limits": limits, "trace": trace,
+        "longest_gap": process.max_gap if process else None, "cpu_seconds": process.cpu_seconds if process else None,
+        "spent_ms": dict(zip(("picture", "swap", "plugin", "wait_for_runner"), process.frame["spent"])) if process and process.frame else None, "limits": limits, "trace": trace,
     }
     if code == CRASH or (run_dir / "crash.txt").exists():
         verdict["crash"] = symbolize(run_dir / "crash.txt", binary)
