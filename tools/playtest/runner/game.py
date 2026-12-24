@@ -250,7 +250,7 @@ class GameProcess:
         self.hang = HangJudge(hang_limit)
         self.boot_hang_limit = boot_hang_limit
         self.max_gap = {"cpu": 0.0, "blocked": 0.0}
-        self.cpu_seconds = 0.0
+        self.cpu_seconds, self.sample_seconds = 0.0, 0.0
         self.screen, self.screen_checked, self.window_checks = Screen(), 0.0, 0
         self.exit_code = None
         ours, theirs = socket.socketpair()
@@ -410,12 +410,13 @@ class GameProcess:
 
     def sample(self):
         """What the process is doing, for a hang."""
-        path = self.run_dir / "hang.sample.txt"
+        path, began = self.run_dir / "hang.sample.txt", time.monotonic()
         try:
             subprocess.run(["/usr/bin/sample", str(self.process.pid), "1", "-mayDie", "-file", str(path)], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        self.sample_seconds = time.monotonic() - began  # after the trip: the first one for a new binary takes long
         return path if path.exists() else None
 
     def quit(self, timeout=5.0):

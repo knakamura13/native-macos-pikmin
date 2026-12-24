@@ -59,6 +59,7 @@ class Session:
         self.sheet_every, self.sheet_due, self.ids = sheet_every, 0.0, 0
         self.step_name, self.step_index, self.step_end, self.steps_done = "start", 0, None, 0
         self.step_signature, self.step_log = None, 0
+        self.step_began = (0.0, time.monotonic())  # play clock, wall clock
         self.sidestep = 0.0
         self.replies = []
 
@@ -195,6 +196,7 @@ class Session:
         self.watch.step_started(limits)
         deadline = min(float(common.get("deadline", self.STEPS[name][1])), self.watch.limits["F8"])
         self.step_end = self.watch.time + deadline
+        self.step_began = (self.watch.time, time.monotonic())
         self.step_state, self.step_log = dict(self.state), len(self.game.log_lines)
         try:
             getattr(self, "do_" + name)(value, **options)
