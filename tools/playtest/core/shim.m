@@ -1453,10 +1453,15 @@ __attribute__((constructor)) static void playtest_core_start(void)
 	setenv("SDL_MAC_BACKGROUND_APP", "1", 1);
 	setenv("SDL_VIDEO_ALLOW_SCREENSAVER", "1", 1); // do not keep the display awake
 
-	const struct mach_header_64* header = (const struct mach_header_64*)_dyld_get_image_header(0);
-	unsigned long size = 0;
-	gGameText    = (uintptr_t)getsegmentdata(header, "__TEXT", &size);
-	gGameTextEnd = gGameText + size;
+	// Not image 0: with DYLD_INSERT_LIBRARIES that is this dylib.
+	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+		const struct mach_header_64* header = (const struct mach_header_64*)_dyld_get_image_header(i);
+		if (header->filetype != MH_EXECUTE) continue;
+		unsigned long size = 0;
+		gGameText    = (uintptr_t)getsegmentdata(header, "__TEXT", &size);
+		gGameTextEnd = gGameText + size;
+		break;
+	}
 
 	pthread_mutexattr_t recursive;
 	pthread_mutexattr_init(&recursive);

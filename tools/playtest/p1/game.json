@@ -1,0 +1,15 @@
+{
+  "name": "Pikmin",
+  "build": "p1",
+  "binaries": ["bin/nectar", "bin/nectar-pal"],
+  "assets": "~/.local/share/pikmin-native/assets",
+  "save_files": ["Pikmin dataFile", ".meta_Pikmin dataFile"],
+  "settings_file": "pikmin_settings.conf",
+  "settings": {"windowWidth": 1280, "windowHeight": 720, "displayMode": 0, "vsync": 1},
+  "buttons": {"Z": 10, "L": 9, "R": "rt"},
+  "log_fatal": ["\\bPANIC\\b", "^Assertion", "[Aa]ssertion failed", "GL error", "GL_INVALID", "terminate called", "libc\\+\\+abi: terminating", "\\[PC GX (uniform|check)\\]"],
+  "log_ignore": [],
+  "boot": [
+    {"wait_until": "scene == 'title' and not loading", "deadline": 30}
+  ]
+}

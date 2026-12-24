@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Play-tests a local build of Pikmin or Pikmin 2: hidden, muted, driven by goals, stopped within seconds when a script goes wrong.
+
+  playtest list
+  playtest run <scenario> [--worktree DIR]        for example: playtest run p1/smoke --worktree s3
+  playtest state <p1|p2> "<command>" [--then "<command>"] [--worktree DIR]
+  playtest selftest [guards|p1|p2]
+  playtest build-plugin <worktree> <p1|p2>
+
+Exit codes: 0 pass, 1 expectation failed, 3 failsafe, 4 crash, 5 setup error. See tools/playtest/README.md.
+"""
+import argparse
+import ctypes
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+ROOT = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))  # python3 -I leaves the script's folder out
+
+from runner import game as games  # noqa: E402
+from runner import guards  # noqa: E402
+from runner.conditions import ConditionError  # noqa: E402
+from runner.game import Crash, GameProcess, Permit, SetupError, describe_exit, home, symbolize  # noqa: E402
+from runner.session import ExpectationFailed, Session, check_step  # noqa: E402
+from runner.watchdog import LIMITS, LogJudge, Trip, resolve_limits  # noqa: E402
+
+PASS, EXPECTATION, FAILSAFE, CRASH, SETUP = 0, 1, 3, 4, 5
+RESULTS = {PASS: "PASS", EXPECTATION: "EXPECTATION FAILED", FAILSAFE: "FAILSAFE", CRASH: "CRASH", SETUP: "SETUP ERROR"}
+SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets"}
+
+
+# -- configuration ---------------------------------------------------------
+
+def game_config(name):
+    path = ROOT / name / "game.json"
+    if not path.exists():
+        raise SetupError("there is no game %s (no %s)" % (name, path))
+    return json.loads(path.read_text())
+
+
+def find_worktree(text):
+    """A path, or the name of a worktree next to the others of PLAYTEST_WORKTREES (the sweep's slots)."""
+    base = pathlib.Path(os.environ.get("PLAYTEST_WORKTREES", ROOT.parent.parent.parent))
+    for path in (pathlib.Path(text or os.environ.get("PLAYTEST_WORKTREE", ROOT.parent.parent)).expanduser(), base / (text or "")):
+        if (path / "games").is_dir():
+            return path.resolve()
+    raise SetupError("no worktree %s" % text)
+
+
+def find_binary(config, build_dir):
+    for name in config["binaries"]:
+        if (build_dir / name).exists():
+            return build_dir / name
+    raise SetupError("no game binary in %s. Build it first: nbuild <worktree> %s" % (build_dir, config["build"]))
+
+
+def scenarios():
+    found = {}
+    for path in sorted(ROOT.glob("p[0-9]/scenarios/*")):
+        if path.suffix in (".json", ".py"):
+            found["%s/%s" % (path.parent.parent.name, path.stem)] = path
+    return found
+
+
+def load_scenario(name):
+    """A scenario by name (p1/smoke) or by path. JSON, or Python with a dict SCENARIO and an optional play(game)."""
+    path = scenarios().get(name) or pathlib.Path(name)
+    if not path.is_file():
+        raise SetupError("no scenario %s. Known: %s" % (name, ", ".join(scenarios())))
+    if path.suffix == ".py":
+        spec = importlib.util.spec_from_file_location("scenario", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        scenario, play = dict(module.SCENARIO), getattr(module, "play", None)
+    else:
+        try:
+            scenario, play = json.loads(path.read_text()), None
+        except ValueError as error:
+            raise SetupError("%s: %s" % (path, error))
+    unknown = sorted(set(scenario) - SCENARIO_KEYS)
+    if unknown:
+        raise SetupError("%s: unknown keys %s (known: %s)" % (path, ", ".join(unknown), ", ".join(sorted(SCENARIO_KEYS))))
+    scenario.setdefault("steps", [])
+    return path.stem, scenario, play
+
+
+# -- run folder ------------------------------------------------------------
+
+def asset_copy(config, name):
+    """One read-only APFS clone of the game's data for all runs. The person's own data is only read."""
+    target = home() / "fixtures" / "assets" / name
+    if target.exists():
+        return target
+    source = pathlib.Path(config["assets"]).expanduser()
+    if not source.is_dir():
+        raise SetupError("no game data in %s" % source)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    building = target.with_name("%s.%d" % (name, os.getpid()))
+    games.run_tool(["/bin/cp", "-cR", source, building])
+    games.run_tool(["/bin/chmod", "-R", "a-w", building])
+    building.rename(target)
+    return target
+
+
+def make_run_folder(label, config, scenario, game_name):
+    root = home() / "runs"
+    root.mkdir(parents=True, exist_ok=True)
+    base = "%s-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), game_name, label)
+    run_dir = root / base
+    for i in range(2, 100):
+        try:
+            run_dir.mkdir()
+            break
+        except FileExistsError:
+            run_dir = root / ("%s-%d" % (base, i))
+    run_dir = run_dir.resolve()
+    cwd = run_dir / "game"
+    card = cwd / "save" / "card0"
+    card.mkdir(parents=True)
+    (cwd / "assets").symlink_to(asset_copy(config, game_name))
+    settings = dict(config["settings"], **scenario.get("settings", {}))
+    (cwd / config["settings_file"]).write_text("".join("%s = %s\n" % item for item in settings.items()))
+    if scenario.get("save"):
+        source = home() / "fixtures" / "saves" / game_name / scenario["save"]
+        if not source.is_dir():
+            known = sorted(p.name for p in source.parent.glob("*")) if source.parent.is_dir() else []
+            raise SetupError("no save fixture %s (known: %s)" % (source, ", ".join(known) or "none"))
+        for name in config["save_files"]:
+            shutil.copyfile(source / name, card / name)
+    return run_dir, cwd
+
+
+# -- one run ---------------------------------------------------------------
+
+def raise_priority():
+    """The runner answers every frame, so it must not be starved by background work of this Mac."""
+    try:
+        ctypes.CDLL(None).pthread_set_qos_class_self_np(0x19, 0)  # QOS_CLASS_USER_INITIATED
+    except (AttributeError, OSError):
+        pass
+
+
+def play_scenario(label, scenario, play, options):
+    """Runs one scenario and returns the verdict, which is also written to the run folder."""
+    name = scenario.get("game") or (options.scenario.split("/")[0] if getattr(options, "scenario", None) else None)
+    config = game_config(name)
+    boot = config["boot"] if scenario.get("boot", True) is True else scenario["boot"] or []
+    steps = [(step, "boot step %d" % (i + 1)) for i, step in enumerate(boot)] + [(step, "step %d" % (i + 1)) for i, step in enumerate(scenario["steps"])]
+    for step, where in steps:
+        check_step(step, where, config.get("buttons", {}))
+    try:
+        limits = resolve_limits(scenario.get("limits"))
+    except ValueError as error:
+        raise SetupError(str(error))
+
+    worktree = find_worktree(options.worktree)
+    build_dir = worktree / "build" / (options.build or config["build"])
+    binary = find_binary(config, build_dir)
+    core = games.build_core(games.sdl_library(binary))
+    missing = games.uncovered_functions(binary, core)
+    if missing:
+        raise SetupError("the core does not replace these SDL functions of the game: %s. Add them to core/shim.m." % ", ".join(missing))
+    guards.prove(core)
+    plugin = games.build_plugin(worktree, name, build_dir) if scenario.get("plugin", True) else None
+    run_dir, cwd = make_run_folder(label, config, scenario, name)
+
+    speed = options.speed if options.speed is not None else scenario.get("speed", config.get("speed", 4))
+    env = {"NECTAR_SAVE_DIR": cwd / "save", "PLAYTEST_SPEED": speed, "PLAYTEST_CLOCK": scenario.get("clock", "virtual"), "PLAYTEST_PADS": scenario.get("pads", 1),
+           "PLAYTEST_PAD_TYPE": scenario.get("pad_type", 1)}
+    env.update(config.get("env", {}))
+    env.update(scenario.get("env", {}))
+    judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []))
+    before = games.real_data_snapshot()
+    permit = Permit()
+    process = session = None
+    started = time.monotonic()
+    code, failsafe, reason, trace = PASS, None, "all %d steps done" % len(steps), None
+
+    def interrupted(number, _):
+        raise KeyboardInterrupt("signal %d" % number)
+
+    previous = {number: signal.signal(number, interrupted) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        process = GameProcess(binary, core, cwd, run_dir, plugin, env, wall_limit=limits["F9_wall"], hang_limit=limits["F10"], on_log=judge.line)
+        session = Session(process, config.get("buttons"), scenario.get("limits"), run_dir)
+        session.tick()
+        for step, where in steps:
+            session.step(step)
+        if play:
+            play(session)
+        for pattern in scenario.get("log_never", []):
+            session.do_log_never(pattern)
+    except Trip as trip:
+        code, failsafe, reason = FAILSAFE, trip.failsafe, trip.reason
+    except ExpectationFailed as problem:
+        code, reason = EXPECTATION, str(problem)
+    except Crash as crash:
+        code, reason = CRASH, str(crash)
+    except (SetupError, ConditionError) as error:
+        code, reason = SETUP, str(error)
+    except KeyboardInterrupt as stop:
+        code, reason = SETUP, "stopped from outside: %s" % stop
+    except Exception as error:  # a fault of the harness or of a Python scenario; the game must still end
+        code, reason, trace = SETUP, "%s: %s" % (type(error).__name__, error), traceback.format_exc()
+    finally:
+        if process:
+            process.quit() if code == PASS else process.stop()
+        permit.release()
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    wall = time.monotonic() - started
+
+    if session:
+        for _ in range(3):
+            try:
+                session._collect_shots()
+            except (OSError, ValueError):
+                break
+    sheet = session.contact_sheet() if session else None
+    verdict = {
+        "result": RESULTS[code], "code": code, "failsafe": failsafe, "reason": reason, "scenario": label, "game": name,
+        "step": session.step_index if session else 0, "step_name": session.step_name if session else None, "steps_total": len(steps),
+        "play_seconds": round(session.watch.time, 2) if session else 0, "wall_seconds": round(wall, 1), "permit_wait": round(permit.waited, 1),
+        "frames": session.state.get("frame", 0) if session else 0, "exit": describe_exit(process.exit_code) if process else None,
+        "binary": str(binary), "worktree": str(worktree), "run_dir": str(run_dir), "speed": speed,
+        "state": {k: v for k, v in session.state.items() if k != "pic"} if session else None,
+        "telemetry": [row for row, _ in session.rows] if session else [], "inputs": list(session.inputs) if session else [],
+        "replies": session.replies if session else [], "captures": [str(c["png"]) for c in session.captures if c.get("name") and c.get("png")] if session else [],
+        "sheet": str(sheet) if sheet else None, "log": str(process.log_path) if process else None,
+        "log_tail": process.log_lines[-15:] if process else [], "window_checks": process.window_checks if process else 0,
+        "longest_gap": process.max_gap if process else None, "limits": limits, "trace": trace,
+    }
+    if code == CRASH or (run_dir / "crash.txt").exists():
+        verdict["crash"] = symbolize(run_dir / "crash.txt", binary)
+    after = games.real_data_snapshot()
+    verdict["real_data_changes"] = sorted(path for path in set(before) | set(after) if before.get(path) != after.get(path))[:20]
+    (run_dir / "verdict.json").write_text(json.dumps(verdict, indent=1, default=str))
+    return verdict
+
+
+def report(verdict):
+    """At most 25 lines."""
+    head = verdict["result"] + (" " + verdict["failsafe"] if verdict["failsafe"] else "")
+    lines = ["%s  %s/%s  (%d steps, %.1f s of play in %.1f s, %d frames)" % (head, verdict["game"], verdict["scenario"], verdict["steps_total"],
+                                                                           verdict["play_seconds"], verdict["wall_seconds"], verdict["frames"])]
+    if verdict["code"] != PASS:
+        lines.append("at step %d of %d: %s" % (verdict["step"], verdict["steps_total"], str(verdict["step_name"])[:150]))
+        lines += ["  " + line for line in verdict["reason"].splitlines()[:6]]
+    for line in (verdict.get("crash") or [])[:9]:
+        lines.append("  " + line[:170])
+    state = verdict["state"] or {}
+    if state:
+        keys = ("scene", "ui", "movie", "day", "stage", "sun", "captain", "pikmin")
+        lines.append("state: " + ", ".join("%s=%s" % (key, json.dumps(state.get(key))) for key in keys if state.get(key) is not None)[:400])
+    if verdict["real_data_changes"]:
+        lines.append("WARNING: %d files changed in the real data folders during the run (the game's sandbox cannot write there): %s"
+                     % (len(verdict["real_data_changes"]), verdict["real_data_changes"][0]))
+    for path in verdict["captures"][:6]:
+        lines.append("capture: " + path)
+    if verdict["sheet"] and verdict["code"] != PASS:
+        lines.append("last pictures: " + verdict["sheet"])
+    lines.append("details: %s/verdict.json" % verdict["run_dir"])
+    print("\n".join(lines[:25]))
+
+
+# -- commands --------------------------------------------------------------
+
+def command_list(_):
+    for name, path in scenarios().items():
+        try:
+            note = load_scenario(name)[1].get("note", "")
+        except SetupError as error:
+            note = "BROKEN: %s" % error
+        print("%-28s %s" % (name, note))
+    for folder in sorted((home() / "fixtures" / "saves").glob("*/*")):
+        note = folder / "NOTE"
+        print("save %-23s %s" % ("%s/%s" % (folder.parent.name, folder.name), note.read_text().strip() if note.exists() else ""))
+    return PASS
+
+
+def command_run(options):
+    code = PASS
+    for name in options.scenarios:
+        options.scenario = name
+        label, scenario, play = load_scenario(name)
+        for _ in range(options.repeat):
+            verdict = play_scenario(label, scenario, play, options)
+            report(verdict)
+            code = code or verdict["code"]
+    return code
+
+
+def command_state(options):
+    steps = [{"command": options.command}, {"wait_until": options.until, "deadline": 30}]
+    steps += [{"command": command} for command in options.then]
+    if options.then:
+        steps.append({"wait": 1})
+    steps.append({"capture": "state"})
+    options.scenario = None
+    verdict = play_scenario("state", {"game": options.game, "save": options.save, "steps": steps}, None, options)
+    report(verdict)
+    if verdict["code"] == PASS:
+        print(json.dumps({key: value for key, value in verdict["state"].items() if value is not None}))
+    return verdict["code"]
+
+
+def command_build_plugin(options):
+    return subprocess.call([str(ROOT / "build_plugin.sh"), options.worktree, options.game], env=dict(os.environ, PLAYTEST_CACHE=str(games.cache())))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("list").set_defaults(run=command_list)
+
+    def common(sub):
+        sub.add_argument("--worktree", help="worktree whose build runs, a path or a slot name")
+        sub.add_argument("--build", help="folder below <worktree>/build, for example p1-asan")
+        sub.add_argument("--speed", type=float, help="play at most this many times faster than real time, 0 for no limit")
+
+    sub = commands.add_parser("run")
+    sub.add_argument("scenarios", nargs="+")
+    sub.add_argument("--repeat", type=int, default=1)
+    common(sub)
+    sub.set_defaults(run=command_run)
+    sub = commands.add_parser("state")
+    sub.add_argument("game")
+    sub.add_argument("command")
+    sub.add_argument("--then", action="append", default=[], help="another plugin command in that state")
+    sub.add_argument("--until", default="scene == 'gameplay' and control and not loading", help="condition that says the state is reached")
+    sub.add_argument("--save", help="save fixture")
+    common(sub)
+    sub.set_defaults(run=command_state)
+    sub = commands.add_parser("build-plugin")
+    sub.add_argument("worktree")
+    sub.add_argument("game")
+    sub.set_defaults(run=command_build_plugin)
+    options = parser.parse_args()
+    raise_priority()
+    try:
+        return options.run(options)
+    except SetupError as error:
+        print("SETUP ERROR: %s" % error)
+        return SETUP
+
+
+if __name__ == "__main__":
+    sys.exit(main())
