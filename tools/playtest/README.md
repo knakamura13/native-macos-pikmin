@@ -5,7 +5,7 @@
 Set `PLAYTEST_HOME` to a folder for runs, save fixtures and locks. Run `selftest` once on a new Mac, before you trust a result.
 
 ```
-playtest selftest                                  # provokes the failsafes on real runs, about 90 s for each game
+playtest selftest                                  # provokes the failsafes on real runs, up to 2 minutes for each game
 playtest list                                      # scenarios and save fixtures
 playtest run p1/smoke --worktree s3 --repeat 2     # a scenario by name or by path, on the build of a worktree
 playtest state p1 "goto stage=forest day=5" --then "squad red 20 flower"
