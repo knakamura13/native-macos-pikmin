@@ -1,0 +1,11 @@
+{"game": "p1", "note": "two-captain story co-op on the Forest of Hope, both captains walk", "pads": 2, "steps": [
+  {"command": "goto stage=forest day=5 coop=on"},
+  {"wait_until": "scene == 'gameplay' and control and not loading and coop", "deadline": 30},
+  {"command": "squad red 20 flower"},
+  {"command": "squad blue 10 captain=2"},
+  {"capture": "landed"},
+  {"walk_to": [-330, 2090], "pad": 1},
+  {"walk_to": [-330, 1930], "pad": 2},
+  {"expect": "near(-330, 2090, 60) and captain2.x > -360 and pikmin.squad == 20 and squad2 == 10"},
+  {"capture": "apart"}
+]}

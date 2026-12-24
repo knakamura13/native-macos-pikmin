@@ -1,0 +1,15 @@
+{"game": "p1", "note": "file select: open the Copy question and answer it with No", "save": "day3", "steps": [
+  {"press": "START", "until": "ui == 'title_menu'", "times": 5},
+  {"press": "A", "until": "scene == 'file_select'", "times": 3},
+  {"press": "A", "until": "ui == 'files'", "times": 3},
+  {"wait": 2},
+  {"press": "Y", "until": "ui == 'file_copy'"},
+  {"wait": 1},
+  {"capture": "copy"},
+  {"press": "A", "until": "ui == 'file_copy_question'"},
+  {"wait": 1},
+  {"capture": "question"},
+  {"press": "B", "until": "ui != 'file_copy_question'"},
+  {"wait": 2},
+  {"capture": "after"}
+]}

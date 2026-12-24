@@ -24,7 +24,7 @@ KEYS.update({"F%d" % (i + 1): 58 + i for i in range(12)})
 MOUSE = {"left": 1, "middle": 2, "right": 4}
 
 FUNCTIONS = ("near", "changed", "log")
-COMMON = {"deadline", "limits", "when", "note"}
+COMMON = {"deadline", "limits", "when", "note", "pad"}
 
 
 class ExpectationFailed(Exception):
@@ -49,6 +49,7 @@ class Session:
         self.buttons, self.keys = set(), set()
         self.stick, self.cstick, self.triggers = (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)
         self.mouse, self.mouse_buttons = None, 0
+        self.pad = 0  # the controller that buttons and sticks of the current step belong to
         self.sent = {}
         self.state, self.frame = {}, None
         self.rows, self.inputs = collections.deque(maxlen=20), collections.deque(maxlen=60)
@@ -74,7 +75,7 @@ class Session:
             else:
                 mask |= 1 << code
         clamp = lambda value: int(max(-1.0, min(1.0, value)) * 32767)
-        lines = {"pad": "pad 0 %d %d %d %d %d %d %d" % (mask, clamp(self.stick[0]), clamp(-self.stick[1]), clamp(self.cstick[0]), clamp(-self.cstick[1]),
+        lines = {"pad": "pad %d %d %d %d %d %d %d %d" % (self.pad, mask, clamp(self.stick[0]), clamp(-self.stick[1]), clamp(self.cstick[0]), clamp(-self.cstick[1]),
                                                        clamp(triggers[0]), clamp(triggers[1]))}
         if self.mouse:
             lines["mouse"] = "mouse %d %d %d" % (self.mouse[0], self.mouse[1], self.mouse_buttons)
@@ -162,7 +163,7 @@ class Session:
 
     def _functions(self):
         def near(x, z, radius):
-            here = position(self.state)
+            here = position(self.state, self.watch.who)
             return here is not None and math.hypot(here[0] - x, here[1] - z) <= radius
 
         def changed(path):
@@ -193,6 +194,7 @@ class Session:
         if "when" in common and not self.true(common["when"]):
             return
         limits = common.get("limits")
+        self.release_pad(common.get("pad", 1) - 1)
         self.watch.step_started(limits)
         deadline = min(float(common.get("deadline", self.STEPS[name][1])), self.watch.limits["F8"])
         self.step_end = self.watch.time + deadline
@@ -210,6 +212,14 @@ class Session:
         self.buttons.clear()
         self.keys.clear()
         self.stick, self.cstick, self.triggers, self.mouse_buttons = (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), 0
+
+    def release_pad(self, pad):
+        """Later steps use another controller. The old one lets go first."""
+        if pad != self.pad:
+            self.game.send("pad %d 0 0 0 0 0 0 0" % self.pad)
+            self.pad = pad
+            self.sent.pop("pad", None)
+        self.watch.who = "captain2" if pad else "captain"
 
     def _controls(self, names):
         """"A", "B+L", "key:Return", "mouse:left" -> callables that push and release."""
@@ -313,8 +323,9 @@ class Session:
         x, z = target
         self.note_input("walk to %.0f, %.0f" % (x, z))
         while True:
-            here, camera = position(self.state), self.state.get("cam")
-            if here is None or not camera or self.state.get("control") is False:
+            here, camera = position(self.state, self.watch.who), self.state.get("cam2" if self.pad else "cam")
+            free = self.state.get("control") if not self.pad else (self.state.get("captain2") or {}).get("state") == "walk"
+            if here is None or not camera or free is False:
                 self.stick = (0.0, 0.0)
                 self.tick()
                 continue
@@ -425,6 +436,8 @@ def check_step(spec, where, buttons=()):
     unknown = sorted(set(spec) - allowed)
     if unknown:
         raise SetupError("%s: %s does not know %s (known: %s)" % (where, names[0], ", ".join(unknown), ", ".join(sorted(allowed - {names[0]})) or "none"))
+    if spec.get("pad", 1) not in (1, 2):
+        raise SetupError("%s: pad is 1 or 2" % where)
     conditions = [spec[key] for key in ("until", "when") if key in spec]
     if names[0] in ("wait_until", "expect"):
         conditions.append(spec[names[0]])

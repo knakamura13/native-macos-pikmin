@@ -34,7 +34,7 @@ from runner.watchdog import LIMITS, LogJudge, Trip, resolve_limits  # noqa: E402
 
 PASS, EXPECTATION, FAILSAFE, CRASH, SETUP = 0, 1, 3, 4, 5
 RESULTS = {PASS: "PASS", EXPECTATION: "EXPECTATION FAILED", FAILSAFE: "FAILSAFE", CRASH: "CRASH", SETUP: "SETUP ERROR"}
-SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every", "msaa", "log_ignore"}
+SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every", "msaa", "log_ignore", "args", "map", "players"}
 # These belong to the harness. A run that could set them could leave its folder or lose its guards.
 RESERVED_ENV = ("DYLD_", "PLAYTEST_", "HOME", "TMPDIR", "XDG_", "NECTAR_SAVE_DIR")
 
@@ -189,6 +189,10 @@ def with_options(scenario, options):
         scenario[key] = dict(scenario.get(key, {}), **{name.strip(): value.strip() for name, _, value in pairs})
     scenario["assets"] = options.assets_patch or scenario.get("assets")
     scenario["msaa"] = options.force_msaa or scenario.get("msaa", 0)
+    scenario["args"] = [str(arg) for arg in scenario.get("args", [])]
+    scenario["map"] = options.map or scenario.get("map")
+    if options.pads:
+        scenario["pads"] = options.pads
     scenario["log_ignore"] = list(scenario.get("log_ignore", [])) + options.log_ignore
     for name in scenario["env"]:
         if name.startswith(RESERVED_ENV):
@@ -201,7 +205,10 @@ def play_scenario(label, scenario, play, options):
     scenario = with_options(scenario, options)
     name = scenario.get("game") or (options.scenario.split("/")[0] if getattr(options, "scenario", None) else None)
     config = game_config(name)
-    boot = config["boot"] if scenario.get("boot", True) is True else scenario["boot"] or []
+    if scenario["map"] and not config.get("map_args"):
+        raise SetupError("%s has no custom maps" % config["name"])
+    # A custom map starts without the title.
+    boot = config["boot"] if scenario.get("boot", not scenario["map"]) is True else scenario.get("boot") or []
     steps = [(step, "boot step %d" % (i + 1)) for i, step in enumerate(boot)] + [(step, "step %d" % (i + 1)) for i, step in enumerate(scenario["steps"])]
     for step, where in steps:
         check_step(step, where, config.get("buttons", {}))
@@ -224,6 +231,16 @@ def play_scenario(label, scenario, play, options):
     guards.prove(core)
     plugin = games.build_plugin(worktree, name, build_dir) if scenario.get("plugin", True) else None
     run_dir, cwd = make_run_folder(label, config, scenario, name)
+    args = scenario["args"]
+    if scenario["map"]:
+        # The game writes next to the map, so the run gets its own copy.
+        place = cwd / "map" / "map.json"
+        place.parent.mkdir()
+        if pathlib.Path(scenario["map"]).is_file():
+            shutil.copyfile(scenario["map"], place)
+        else:
+            games.template_map(worktree, build_dir, scenario["map"], asset_copy(config, name) / config["map_data"], place)
+        args = args + [part.format(map=place, players=scenario.get("players", 1)) for part in config["map_args"]]
 
     speed = options.speed if options.speed is not None else scenario.get("speed", config.get("speed", 4))
     env = {"NECTAR_SAVE_DIR": cwd / "save", "PLAYTEST_SPEED": speed, "PLAYTEST_CLOCK": scenario.get("clock", "virtual"), "PLAYTEST_PADS": scenario.get("pads", 1),
@@ -243,7 +260,7 @@ def play_scenario(label, scenario, play, options):
 
     previous = {number: signal.signal(number, interrupted) for number in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        process = GameProcess(binary, core, cwd, run_dir, plugin, env, wall_limit=limits["F9_wall"], hang_limit=limits["F10"], on_log=judge.line)
+        process = GameProcess(binary, core, cwd, run_dir, plugin, env, wall_limit=limits["F9_wall"], hang_limit=limits["F10"], on_log=judge.line, args=args)
         session = Session(process, config.get("buttons"), scenario.get("limits"), run_dir)
         session.tick()
         samples = (process.start_info or {}).get("samples")
@@ -361,7 +378,10 @@ def command_run(options):
 
 
 def command_state(options):
-    steps = [{"command": options.command}, {"wait_until": options.until, "deadline": 30}]
+    steps = [{"command": options.command}] if options.command else []
+    if not steps and not options.map:
+        raise SetupError("state needs a command or --map")
+    steps += [{"wait_until": options.until, "deadline": 30}]
     steps += [{"command": command} for command in options.then]
     if options.then:
         steps.append({"wait": 1})
@@ -449,6 +469,8 @@ def main():
         sub.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="line of the run's pikmin_settings.conf")
         sub.add_argument("--assets-patch", metavar="DIR", help="files that replace the game data's own; NAME.hide takes NAME away")
         sub.add_argument("--log-ignore", action="append", default=[], metavar="REGEX", help="log lines that F11 accepts, to look behind a known error")
+        sub.add_argument("--pads", type=int, default=0, metavar="N", help="connected controllers, default 1")
+        sub.add_argument("--map", metavar="TEMPLATE|FILE", help="Pikmin 1: play a map editor template (glades, dew, ...) or a map.json")
         sub.add_argument("--force-msaa", type=int, default=0, metavar="N", help="a window with N samples per pixel")
 
     sub = commands.add_parser("run")
@@ -458,7 +480,7 @@ def main():
     sub.set_defaults(run=command_run)
     sub = commands.add_parser("state")
     sub.add_argument("game")
-    sub.add_argument("command")
+    sub.add_argument("command", nargs="?")
     sub.add_argument("--then", action="append", default=[], help="another plugin command in that state")
     sub.add_argument("--until", default="scene == 'gameplay' and control and not loading", help="condition that says the state is reached")
     sub.add_argument("--save", help="save fixture")

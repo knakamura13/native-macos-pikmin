@@ -1,0 +1,6 @@
+{"game": "p1", "note": "the map editor template Forest Glades as a custom map (--map picks another)", "map": "glades", "steps": [
+  {"wait_until": "scene == 'gameplay' and control and not loading", "deadline": 30},
+  {"walk_to": [-1000, -60]},
+  {"expect": "pikmin.red == 20"},
+  {"capture": "map"}
+]}

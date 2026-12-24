@@ -1,0 +1,9 @@
+{"game": "p1", "note": "Final Trial with 20 red Pikmin at the start of the fire path", "steps": [
+  {"command": "goto stage=last day=25"},
+  {"wait_until": "scene == 'gameplay' and control and not loading", "deadline": 30},
+  {"command": "squad red 20 flower"},
+  {"command": "teleport 368 1150"},
+  {"wait": 1},
+  {"expect": "near(368, 1150, 30) and pikmin.squad == 20"},
+  {"capture": "fire_path"}
+]}

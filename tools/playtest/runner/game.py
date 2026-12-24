@@ -136,6 +136,23 @@ def build_plugin(worktree, game, build_dir):
     return pathlib.Path(result.stdout.strip().splitlines()[-1])
 
 
+def template_map(worktree, build_dir, template, data_dir, target):
+    """Writes the map.json of a map editor template, made by the editor's own code of that worktree."""
+    editor, core = worktree / "tools" / "mapmaker" / "src", worktree / "libs"
+    sources = [CORE / "map_template.cpp"] + [editor / name for name in ("templates.cpp", "course_import.cpp", "document.cpp")]
+    libraries = sorted(build_dir.rglob("libnectar_mapcore.a")) + sorted(build_dir.rglob("libnectar_assets.a"))
+    if len(libraries) != 2:
+        raise SetupError("%s has no built map libraries" % build_dir)
+    headers = sorted(editor.glob("*.h")) + sorted(editor.glob("*.inc"))
+    tool = cache() / ("map-template-" + file_key(*sources, *headers, *libraries))
+    if not tool.exists():
+        include = [part for folder in (editor, core / "nectar_mapcore" / "include", core / "nectar_assets" / "include") for part in ("-I", folder)]
+        building = tool.with_name("%s.%d" % (tool.name, os.getpid()))
+        run_tool(["/usr/bin/clang++", "-std=c++17", "-O1", "-w", "-o", building, *include, *sources, *libraries])
+        building.rename(tool)
+    run_tool([tool, template, data_dir, target])
+
+
 # ---------------------------------------------------------------------------
 # Watching from outside
 # ---------------------------------------------------------------------------
@@ -242,7 +259,7 @@ class Permit:
 class GameProcess:
     """One game under the core. next_frames() is the only way time passes in it."""
 
-    def __init__(self, binary, core, cwd, run_dir, plugin=None, env=None, wall_limit=300.0, hang_limit=4.0, on_log=None, boot_hang_limit=20.0):
+    def __init__(self, binary, core, cwd, run_dir, plugin=None, env=None, wall_limit=300.0, hang_limit=4.0, on_log=None, boot_hang_limit=20.0, args=()):
         self.binary, self.run_dir = pathlib.Path(binary), pathlib.Path(run_dir)
         self.on_log, self.log_lines, self.log_trip = on_log, [], None
         self.frame, self.start_info, self.replies, self.shots = None, None, {}, {}
@@ -268,7 +285,7 @@ class GameProcess:
             (self.run_dir / folder).mkdir(exist_ok=True)
         self.log_path = self.run_dir / "game.log"
         self.started = time.monotonic()
-        self.process = subprocess.Popen([str(binary)], cwd=str(cwd), env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([str(binary), *map(str, args)], cwd=str(cwd), env=full, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, pass_fds=[theirs.fileno()])
         theirs.close()
         self.reader = threading.Thread(target=self._read_log, daemon=True)

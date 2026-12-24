@@ -48,6 +48,7 @@
 #include "zen/ogMessage.h"
 #include "zen/ogPause.h"
 #include "zen/ogResult.h"
+#include "zen/ogSave.h"
 #include "zen/ogTitle.h"
 #include "zen/ogTutorial.h"
 
@@ -168,7 +169,7 @@ template <typename T> T* window(void** slot) { return slot ? *(T**)slot : nullpt
 struct Windows {
 	void **title, **files, **map;                                  // titles.cpp, cardSelect.cpp, mapSelect.cpp
 	void **core, **pause, **menu, **text;                          // newPikiGame.cpp, level
-	void **challenge, **result, **total, **save;                   // newPikiGame.cpp, day end
+	void **challenge, **result, **total;                           // newPikiGame.cpp, day end
 	Windows()
 	{
 		const char* running = "__ZN16RunningModeState6updateERj";
@@ -179,15 +180,14 @@ struct Windows {
 		map       = pt_static_this("__ZN21MapSelectSetupSection6updateEv", "__ZN3zen12DrawWorldMap6updateEP10Controller");
 		core      = pt_static_this(running, "__ZN15GameCoreSection11forceDayEndEv");
 		pause     = pt_static_this(running, "__ZN3zen13ogScrPauseMgr6updateEP10Controller");
-		text      = pt_static_this(render, "__ZN3zen15ogScrTutorialMgr4drawER8Graphics");
+		text      = pt_static_this(render, "__ZN3zen16ogScrTutorialMgr4drawER8Graphics");
 		menu      = pt_static_this(render, "__ZN3zen12ogScrMenuMgr4drawER8Graphics");
 		challenge = pt_static_this(dayOver, "__ZN3zen12DrawCMresult6updateEP10Controller");
 		result    = pt_static_this(dayOver, "__ZN3zen14ogScrResultMgr6updateEP10Controller");
 		total     = pt_static_this(dayOver, "__ZN3zen15DrawFinalResult6updateEP10Controller");
-		save      = pt_static_this(dayOver, "__ZN3zen18ogScrFileChkSelMgr6updateEP10ControllerR13CardQuickInfo");
 		const struct { const char* name; void** slot; } all[] = { { "title", title }, { "files", files }, { "map", map }, { "core", core }, { "pause", pause },
 			                                                      { "text", text }, { "menu", menu }, { "challenge", challenge }, { "result", result },
-			                                                      { "total", total }, { "save", save } };
+			                                                      { "total", total } };
 		for (const auto& window : all) if (!window.slot) printf("[playtest] p1: the %s window was not found in this binary\n", window.name);
 	}
 };
@@ -206,6 +206,9 @@ PT_EXPOSE(TitleMenu, zen::ogScrTitleMgr, zen::DrawMenu* zen::ogScrTitleMgr::*typ
 PT_EXPOSE(FileState, zen::ogScrFileSelectMgr, zen::ogScrFileSelectMgr::returnStatusFlag zen::ogScrFileSelectMgr::*type, mSelectState);
 PT_EXPOSE(FileSlot, zen::ogScrFileSelectMgr, s16 zen::ogScrFileSelectMgr::*type, mCurrSlotIdx);
 PT_EXPOSE(FileMode, zen::ogScrFileSelectMgr, zen::ogScrFileSelectMgr::FileOperateMode zen::ogScrFileSelectMgr::*type, mOperation);
+PT_EXPOSE(FileQuestion, zen::ogScrFileSelectMgr, bool zen::ogScrFileSelectMgr::*type, mIsDataAnimating);
+PT_EXPOSE(ResultSave, zen::ogScrResultMgr, zen::ogSaveMgr* zen::ogScrResultMgr::*type, mSaveMgr);
+PT_EXPOSE(ResultState, zen::ogScrResultMgr, zen::ogScrResultMgr::returnStatusFlag zen::ogScrResultMgr::*type, mStatus);
 PT_EXPOSE(MapMode, zen::DrawWorldMap, int zen::DrawWorldMap::*type, mCurrentMode);
 
 struct TextWindow { int page; char text[2048]; };
@@ -255,6 +258,7 @@ const char* file_window(zen::ogScrFileChkSelMgr* files, long& selection)
 	if (!list || list->*member(FileState()) == zen::ogScrFileSelectMgr::Inactive) return "card_check";
 	selection = list->*member(FileSlot()) + 1;
 	const zen::ogScrFileSelectMgr::FileOperateMode mode = list->*member(FileMode());
+	if (list->*member(FileQuestion())) return mode == zen::ogScrFileSelectMgr::Delete ? "file_erase_question" : "file_copy_question";
 	return mode == zen::ogScrFileSelectMgr::Copy ? "file_copy" : mode == zen::ogScrFileSelectMgr::Delete ? "file_erase" : "files";
 }
 
@@ -285,9 +289,13 @@ Place level_place(BaseGameSection* setup)
 	if (mode_is(setup, "DayOverModeState")) {
 		at.scene = "results";
 		if (window<void>(windows().challenge)) at.ui = "challenge_result";
-		else if (window<void>(windows().result)) at.ui = "day_result";
+		else if (zen::ogScrResultMgr* result = window<zen::ogScrResultMgr>(windows().result)) {
+			const zen::ogSaveMgr* save = result->*member(ResultSave());
+			const int state            = result->*member(ResultState());
+			if (state == zen::ogScrResultMgr::RESULT_DiaryMessage) at.ui = "day_diary";
+			else if (state == zen::ogScrResultMgr::RESULT_Active) at.ui = save && save->mStatus != zen::ogSaveMgr::Inactive ? "day_result_save" : "day_result";
+		}
 		else if (window<void>(windows().total)) at.ui = "final_result";
-		else at.ui = file_window(window<zen::ogScrFileChkSelMgr>(windows().save), at.selection);
 		return at;
 	}
 	if (mode_is(setup, "MessageModeState")) at.scene = "game_over";
@@ -347,9 +355,10 @@ const char* movie_name(char* buffer, size_t cap)
 	return buffer;
 }
 
-Navi* captain()
+Navi* captain(int player = 0)
 {
-	return !loading() && naviMgr ? naviMgr->getNavi() : nullptr;
+	if (loading() || !naviMgr || (player && !pc_coop_active())) return nullptr;
+	return player ? naviMgr->getNavi(player) : naviMgr->getNavi();
 }
 
 // Counted now, not taken from GameStat, which the game only refreshes from time to time.
@@ -370,6 +379,28 @@ Count count_pikmin(Navi* navi)
 	return count;
 }
 
+// The place of a captain, and the axes that his stick moves him along.
+void captain_json(Json& json, Navi* navi, const char* name, const char* camera_name)
+{
+	const int state = navi->getCurrState()->getID();
+	json.open(name);
+	json.number("x", navi->mSRT.t.x);
+	json.number("y", navi->mSRT.t.y);
+	json.number("z", navi->mSRT.t.z);
+	json.number("facing", navi->mFaceDirection);
+	json.number("hp", navi->mHealth);
+	json.string("state", state >= 0 && state < (int)(sizeof(kNaviStates) / sizeof(kNaviStates[0])) ? kNaviStates[state] : "?");
+	json.close();
+	if (const Camera* camera = navi->controlCamera()) {
+		// The stick is turned by the camera's x axis (Navi::makeVelocity).
+		const double x = camera->mViewXAxis.x, z = camera->mViewXAxis.z, n = sqrt(x * x + z * z);
+		if (n > 0.001) {
+			json.key(camera_name);
+			json.raw("{\"right\":[%.4f,%.4f],\"fwd\":[%.4f,%.4f]}", x / n, z / n, z / n, -x / n);
+		}
+	}
+}
+
 double sun()
 {
 	const double start = gameflow.mParameters->mStartHour(), end = gameflow.mParameters->mEndHour();
@@ -388,7 +419,7 @@ struct Goto {
 	GotoPhase phase = GOTO_Idle;
 	int section     = ONEPLAYER_NewPikiGame;
 	int stage = -1, day = 0, slot = -1, onions = 7, stock = 20;
-	bool tutorials  = false;
+	bool tutorials  = false, coop = false;
 	char error[200] = "";
 } gGoto;
 
@@ -455,8 +486,9 @@ void goto_redirect()
 		if (!wanted && stage->mStageID == gGoto.stage && stage->mChalStageID == CHALSTAGE_NOT) wanted = stage;
 	}
 	pc_window_input_reset_assignment();
-	pc_coop_set_pending(false);
+	pc_coop_set_pending(gGoto.coop); // the first pad plays Olimar, the second one Louie
 	pc_coop_set_captain(0, PC_CAPTAIN_OLIMAR);
+	pc_coop_set_captain(1, PC_CAPTAIN_LOUIE);
 	gameflow.mIsChallengeMode             = FALSE;
 	gameflow.mGamePrefs.mMemCardSaveIndex = 0;
 	gameflow.mGamePrefs.mHasSaveGame      = false;
@@ -546,6 +578,13 @@ const char* option(int argc, char** argv, const char* key)
 	return nullptr;
 }
 
+// "captain=2" picks the second captain of a co-op game.
+Navi* wanted_captain(int argc, char** argv)
+{
+	const char* number = option(argc, argv, "captain");
+	return captain(number && atoi(number) == 2 ? 1 : 0);
+}
+
 int need_field(Reply& reply)
 {
 	if (loading() || !captain() || !mapMgr || !pikiMgr || gameflow.mNextOnePlayerSectionID != ONEPLAYER_NewPikiGame) return reply(PT_RETRY, "no captain on a field yet");
@@ -565,7 +604,8 @@ int cmd_teleport(int argc, char** argv, Reply& reply)
 {
 	if (argc < 3) return reply(PT_ERROR, "teleport <x> <z>");
 	if (const int wait = need_field(reply)) return wait;
-	Navi* navi    = captain();
+	Navi* navi    = wanted_captain(argc, argv);
+	if (!navi) return reply(PT_ERROR, "there is no such captain");
 	const float x = (float)atof(argv[1]), z = (float)atof(argv[2]);
 	int moved = 0;
 	Iterator it(pikiMgr);
@@ -585,13 +625,14 @@ int cmd_squad(int argc, char** argv, Reply& reply)
 {
 	if (argc < 3) return reply(PT_ERROR, "squad <red|yellow|blue> <count> [leaf|bud|flower]");
 	const int colour = find_name(kColours, 3, argv[1]);
-	const int happa  = argc > 3 ? find_name(kHappa, 3, argv[3]) : Leaf;
+	const int happa  = argc > 3 && !strchr(argv[3], '=') ? find_name(kHappa, 3, argv[3]) : Leaf;
 	const int wanted = atoi(argv[2]);
 	if (colour < 0) return reply(PT_ERROR, "unknown colour %s", argv[1]);
 	if (happa < 0) return reply(PT_ERROR, "unknown maturity %s", argv[3]);
 	if (const int wait = need_field(reply)) return wait;
-	Navi* navi = captain();
-	int have   = 0;
+	Navi* navi = wanted_captain(argc, argv);
+	if (!navi) return reply(PT_ERROR, "there is no such captain");
+	int have = 0;
 	Iterator it(pikiMgr);
 	CI_LOOP(it)
 	{
@@ -644,6 +685,7 @@ int cmd_goto(int argc, char** argv, Reply& reply)
 	if (const char* day = option(argc, argv, "day")) wanted.day = atoi(day);
 	if (const char* slot = option(argc, argv, "slot")) wanted.slot = atoi(slot) - 1;
 	if (const char* stock = option(argc, argv, "stock")) wanted.stock = atoi(stock);
+	if (const char* coop = option(argc, argv, "coop")) wanted.coop = strcmp(coop, "on") == 0;
 	if (const char* tutorials = option(argc, argv, "tutorials")) wanted.tutorials = strcmp(tutorials, "on") == 0;
 	if (const char* onions = option(argc, argv, "onions")) {
 		wanted.onions = strcmp(onions, "all") == 0 ? 7 : 0;
@@ -733,9 +775,9 @@ struct Command { const char *name, *usage; int (*run)(int, char**, Reply&); };
 int cmd_help(int, char**, Reply& reply);
 const Command kCommands[] = {
 	{ "help", "help", cmd_help },
-	{ "goto", "goto stage=<practice|forest|cave|yakushima|last> [day=<1-30>] [slot=<1-3>] [onions=all|none|red,blue] [stock=<n>] [tutorials=on] | goto scene=map_select [slot=<1-3>]", cmd_goto },
-	{ "squad", "squad <red|yellow|blue> <count> [leaf|bud|flower]", cmd_squad },
-	{ "teleport", "teleport <x> <z>", cmd_teleport },
+	{ "goto", "goto stage=<practice|forest|cave|yakushima|last> [day=<1-30>] [slot=<1-3>] [onions=all|none|red,blue] [stock=<n>] [tutorials=on] [coop=on] | goto scene=map_select [slot=<1-3>]", cmd_goto },
+	{ "squad", "squad <red|yellow|blue> <count> [leaf|bud|flower] [captain=2]", cmd_squad },
+	{ "teleport", "teleport <x> <z> [captain=2]", cmd_teleport },
 	{ "sun", "sun <0..1>", cmd_sun },
 	{ "end_day", "end_day", cmd_end_day },
 	{ "kill_nearest", "kill_nearest", cmd_kill_nearest },
@@ -793,22 +835,13 @@ int pt_telemetry(char* text, size_t cap)
 		const int state = navi->getCurrState()->getID();
 		const bool free = state == NAVISTATE_Walk && !gameflow.mPauseAll && !gameflow.mIsUIOverlayActive && !gameflow.mMoviePlayer->mIsActive;
 		json.boolean("control", free);
-		json.open("captain");
-		json.number("x", navi->mSRT.t.x);
-		json.number("y", navi->mSRT.t.y);
-		json.number("z", navi->mSRT.t.z);
-		json.number("facing", navi->mFaceDirection);
-		json.number("hp", navi->mHealth);
-		json.string("state", state >= 0 && state < (int)(sizeof(kNaviStates) / sizeof(kNaviStates[0])) ? kNaviStates[state] : "?");
-		json.close();
-		if (const Camera* camera = navi->controlCamera()) {
-			// The stick is turned by the camera's x axis (Navi::makeVelocity).
-			const double x = camera->mViewXAxis.x, z = camera->mViewXAxis.z, n = sqrt(x * x + z * z);
-			if (n > 0.001) {
-				json.key("cam");
-				json.raw("{\"right\":[%.4f,%.4f],\"fwd\":[%.4f,%.4f]}", x / n, z / n, z / n, -x / n);
-			}
+		captain_json(json, navi, "captain", "cam");
+		Navi* second = captain(1);
+		if (second && second->getCurrState()) {
+			captain_json(json, second, "captain2", "cam2");
+			json.integer("squad2", count_pikmin(second).squad);
 		}
+		json.boolean("coop", pc_coop_active());
 		json.key("cursor");
 		json.raw("[%.1f,%.1f,%.1f]", navi->mCursorWorldPos.x, navi->mCursorWorldPos.y, navi->mCursorWorldPos.z);
 		const Count count = count_pikmin(navi);

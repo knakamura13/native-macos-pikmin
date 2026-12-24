@@ -48,8 +48,8 @@ def resolve_limits(overrides):
     return limits
 
 
-def position(state):
-    captain = (state or {}).get("captain") or {}
+def position(state, who="captain"):
+    captain = (state or {}).get(who) or {}
     x, z = captain.get("x"), captain.get("z")
     return None if x is None or z is None else (float(x), float(z))
 
@@ -57,9 +57,10 @@ def position(state):
 def signature(state):
     """Everything that can change because of an input, without clocks and positions."""
     state = state or {}
-    keys = ("scene", "scene_raw", "ui", "ui_sel", "ui_text", "movie", "paused", "control", "day", "stage", "course", "floor", "pikmin")
+    keys = ("scene", "scene_raw", "ui", "ui_sel", "ui_text", "movie", "paused", "control", "day", "stage", "course", "floor", "pikmin", "squad2")
     captain = state.get("captain") or {}
-    return json.dumps([state.get(key) for key in keys] + [captain.get("state"), captain.get("hp")], sort_keys=True)
+    second = state.get("captain2") or {}
+    return json.dumps([state.get(key) for key in keys] + [captain.get("state"), captain.get("hp"), second.get("state"), second.get("hp")], sort_keys=True)
 
 
 def playing(state):
@@ -158,6 +159,7 @@ class Watchdog:
     def __init__(self, limits=None):
         self.limits = resolve_limits(limits)
         self.clock = PlayClock()
+        self.who = "captain"  # the one the script moves; "captain2" while a step uses the second pad
         self.base_limits = dict(self.limits)
         self.had_picture = False
         self.flat = self.still = self.idle = self.tick_still = self.unreadable = 0.0
@@ -192,7 +194,7 @@ class Watchdog:
         """An input is about to be sent. `wait` is how long it may take to show an effect."""
         if name != self.press_name or self.press_count == 0:
             self.press_name, self.press_count = name, 0
-            self.press_signature, self.press_position = signature(state), position(state)
+            self.press_signature, self.press_position = signature(state), position(state, self.who)
         self.press_count += 1
         self.press_due = self.time + wait
 
@@ -213,11 +215,11 @@ class Watchdog:
         fresh = picture.get("n", 0) != self.last_picture
         self.last_picture = picture.get("n", 0)
 
-        key = (signature(state), position(state))
+        key = (signature(state), position(state), position(state, "captain2"))
         if self.press_count:
             if fresh:
                 self._input_effect(picture)
-            here, before = position(state), self.press_position
+            here, before = position(state, self.who), self.press_position
             if key[0] != self.press_signature or (here and before and math.hypot(here[0] - before[0], here[1] - before[1]) > 5):
                 self._effect_seen()
             if self.press_count >= limits["F7"] and self.time >= self.press_due:
@@ -291,8 +293,8 @@ class Watchdog:
         if state.get("scene") not in PLAY_SCENES or state.get("movie") is not None or state.get("loading"):
             self.idle, self.idle_key = 0.0, None
             return
-        where = position(state)
-        key = (where and (round(where[0] / 10), round(where[1] / 10)), json.dumps((state.get("pikmin") or {}).get("squad")), state.get("ui"),
+        place = lambda where: where and (round(where[0] / 10), round(where[1] / 10))
+        key = (place(position(state)), place(position(state, "captain2")), json.dumps((state.get("pikmin") or {}).get("squad")), state.get("ui"),
                state.get("movie"))
         if key != self.idle_key:
             self.idle_key, self.idle = key, 0.0
@@ -302,7 +304,7 @@ class Watchdog:
             raise Trip("F12", "%.0f s of gameplay without progress: no step finished, captain, squad and ui are the same" % self.idle)
 
     def _wall(self, state, stick, dt, limits):
-        where = position(state)
+        where = position(state, self.who)
         if stick < 0.5 or where is None or not playing(state) or state.get("control") is False:
             self.push, self.push_anchor = 0.0, where
             return None
