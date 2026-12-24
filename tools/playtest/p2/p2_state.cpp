@@ -29,6 +29,7 @@
 #include "System.h"
 #include "Title.h"
 #include "ebi/FileSelect.h"
+#include "kh/khWorldMap.h"
 #include "wipe.h"
 
 #include "pc_p2_coop.h"
@@ -206,6 +207,27 @@ const char* uiName(const Where& at)
 	for (const auto& scene : kScenes)
 		if (scene.mId == type) return scene.mName;
 	return nullptr;
+}
+
+// The chosen row, so that a press in a menu can be seen to land.
+static void selectionJson(Json& json, const Where& at, const char* ui)
+{
+	if (at.mTitle && at.mState == Title::Section::State_MainTitle && ui && strcmp(ui, "title_menu") == 0) {
+		json.integer("ui_sel", at.mTitle->mMainTitleMgr.mTitleMenu.mSelectID);
+	} else if (at.mSingle && at.mState == SingleGame::SGS_File && ui && strcmp(ui, "file_select") == 0) {
+		ebi::FS::TMgr& files = static_cast<SingleGame::FileState*>(at.mSingle->mCurrentState)->mFSMgr->mMgrFS;
+		char text[48];
+		snprintf(text, sizeof(text), "file %d, step %d", (int)files.mCurrSelection + 1, files.getStateID());
+		json.str("ui_sel", text);
+	} else if (at.mSingle && at.mState == SingleGame::SGS_Select && !isLoading(at)) {
+		const int course = static_cast<SingleGame::SelectState*>(at.mSingle->mCurrentState)->mWorldMap->mCurrentCourseIndex;
+		json.str("ui_sel", courseName(course));
+	} else if (at.mSingle && at.mState == SingleGame::SGS_Zukan && !isLoading(at)) {
+		const bool items = Screen::gGame2DMgr->isZukanItem();
+		json.integer("ui_sel", items ? Screen::gGame2DMgr->getZukanItemCurrSelectId() : Screen::gGame2DMgr->getZukanEnemyCurrSelectId());
+	} else {
+		json.null("ui_sel");
+	}
 }
 
 static bool startsWith(const char* text, const char* prefix) { return text && strncmp(text, prefix, strlen(prefix)) == 0; }
@@ -513,7 +535,6 @@ void worldTelemetry(Json& json, const Where& at)
 	json.integer("tick", gPcSectionTicks);
 	json.integer("frame", gFrames);
 	json.num("fps", fps);
-	json.num("speed", currentSpeed(), 2);
 	json.str("scene", sceneName(at));
 	char raw[96];
 	snprintf(raw, sizeof(raw), "%s/%d", at.mTypeName ? at.mTypeName : "none", at.mState);
@@ -522,6 +543,7 @@ void worldTelemetry(Json& json, const Where& at)
 	json.boolean("control", hasControl(at));
 	json.str("movie", movie);
 	json.str("ui", ui);
+	selectionJson(json, at, ui);
 	json.boolean("ui_loading", screenBusy());
 
 	const bool game = (at.mSingle || at.mVs) && at.mState >= 0;

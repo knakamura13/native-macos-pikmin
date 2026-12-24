@@ -120,7 +120,6 @@ struct Job {
 	unsigned long mFrames;
 	u32 mStartTime;
 	float mSeconds;
-	float mSpeedBefore;
 };
 static Job gJob;
 
@@ -136,7 +135,6 @@ static void finish(int result, const char* fmt, ...)
 	va_end(ap);
 	gJob.mActive = false;
 	gJob.mResult = result;
-	setSpeed(gJob.mSpeedBefore);
 	printf("[playtest] goto %s: %s (%s) after %lu frames, %.1f s\n", gJob.mText, result == 1 ? "done" : "failed", gJob.mNote,
 	       gJob.mFrames, gJob.mSeconds);
 	fflush(stdout);
@@ -704,15 +702,13 @@ static bool parseSave(const char* text)
 int jobStart(const Args& args, Reply& reply)
 {
 	if (gJob.mActive) return reply.error("a job is still running: goto %s (step %s). Use cancel first", gJob.mText, gJob.mStep);
-	const float speedBefore = currentSpeed();
 	memset(&gJob, 0, sizeof(gJob));
-	gJob.mSpeedBefore = speedBefore;
-	gJob.mSave        = SAVE_Auto;
-	gJob.mSkip        = args.getInt("skip", 1) != 0;
-	gJob.mDay         = args.getInt("day", 0);
-	gJob.mStage       = args.getInt("stage_no", 1) - 1;
-	gJob.mPlayers     = args.getInt("players", 1);
-	gJob.mSun         = -1.0f;
+	gJob.mSave    = SAVE_Auto;
+	gJob.mSkip    = args.getInt("skip", 1) != 0;
+	gJob.mDay     = args.getInt("day", 0);
+	gJob.mStage   = args.getInt("stage_no", 1) - 1;
+	gJob.mPlayers = args.getInt("players", 1);
+	gJob.mSun     = -1.0f;
 	gJob.mSquad.clear();
 	for (int i = 1; i < args.mCount; i++) {
 		const size_t used = strlen(gJob.mText);
@@ -757,8 +753,6 @@ int jobStart(const Args& args, Reply& reply)
 		if (sscanf(spot, "%f,%f", &gJob.mAt[0], &gJob.mAt[1]) != 2) return reply.error("at=<x>,<z>");
 		gJob.mAtGiven = true;
 	}
-	const char* speed = args.get("speed");
-	setSpeed(speed ? strtof(speed, nullptr) : 4.0f);
 	gJob.mActive     = true;
 	gJob.mStartFrame = frameCount();
 	gJob.mStartTime  = OSGetTick();

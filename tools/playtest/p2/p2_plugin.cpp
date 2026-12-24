@@ -1,8 +1,10 @@
-// Entry points of the Pikmin 2 play-test plugin and the game speed.
+// Entry points of the Pikmin 2 play-test plugin.
 // Interface: tools/playtest/core/playtest_plugin.h. Commands: README.md here.
 #include "p2_common.h"
 
-#include "JSystem/JFramework/JFWDisplay.h"
+#include <unistd.h>
+
+#include "Game/MemoryCard/Mgr.h"
 #include "System.h"
 
 extern "C" void pc_sched_host_begin(void);
@@ -16,56 +18,30 @@ struct Turn {
 	~Turn() { pc_sched_host_begin(); }
 };
 
-// ------------------------------------------------------------------------ speed
+// ---------------------------------------------------------------------- loaders
 //
-// Two waits set the pace: VIWaitForRetrace reads the text of PIKMIN_FPS every
-// frame, and JFWDisplay sleeps mTickRate per frame. The time step of a frame
-// stays the same, so the simulation is the same, only sooner.
+// The game thread keeps the turn except while it sleeps, and the core's virtual
+// clock makes those sleeps free. A loader thread would get a sliver of each
+// frame and one stage would take thousands of frames. So while a load is
+// pending, the game thread steps aside for real time, in short slices.
 
-static float gSpeed          = 1.0f;
-static char* gFpsText        = nullptr;
-static u32 gTickRateSet      = 0;
-static u32 gTickRateOriginal = 0;
-static const int kFpsTextLen = 12;
+static const int kLoaderSlices = 200; // of 1 ms, far below the hang limit (F10)
+static bool gFastLoads         = true;
 
-static void speedInit()
+static bool loadersBusy()
 {
-	static bool sDone = false;
-	if (sDone) return;
-	sDone = true;
-	// The game looks the variable up once, after the first presented frame,
-	// and keeps the pointer. Its text is rewritten in place later.
-	const char* given = getenv("PIKMIN_FPS");
-	if (!given || strlen(given) != (size_t)kFpsTextLen) setenv("PIKMIN_FPS", "60.000000000", 1);
-	gFpsText = getenv("PIKMIN_FPS");
+	if (sys->mDvdThread && sys->dvdLoadSyncAllNoBlock() > 0) return true;
+	return sys->mCardMgr && !sys->mCardMgr->isSaveInvalid(); // the game's name for "card thread idle"
 }
 
-bool setSpeed(float factor)
+static void letLoadersWork()
 {
-	if (!(factor == 0.0f || (factor >= 0.1f && factor <= 50.0f))) return false;
-	gSpeed = factor;
-	speedTick();
-	return true;
-}
-
-float currentSpeed() { return gSpeed; }
-
-void speedTick()
-{
-	speedInit();
-	if (gFpsText) {
-		char text[kFpsTextLen + 8];
-		snprintf(text, sizeof(text), "%012.6f", 60.0f * gSpeed); // 0 switches the pacing off
-		memcpy(gFpsText, text, kFpsTextLen);
+	if (!gFastLoads || !sys) return;
+	for (int i = 0; i < kLoaderSlices && loadersBusy(); i++) {
+		pc_sched_host_begin();
+		usleep(1000);
+		pc_sched_host_end();
 	}
-	JFWDisplay* display = sys ? sys->mDisplay : nullptr;
-	if (!display) return;
-	// setFrameRate writes a new rate whenever a screen changes.
-	if (display->mTickRate != gTickRateSet) gTickRateOriginal = display->mTickRate;
-	if (gTickRateOriginal == 0) return; // 0 would wait for a video message that never comes
-	u32 rate = gSpeed == 0.0f ? 1u : (u32)(gTickRateOriginal / gSpeed);
-	if (rate == 0) rate = 1;
-	display->mTickRate = gTickRateSet = rate;
 }
 
 // ----------------------------------------------------------------- entry points
@@ -75,8 +51,8 @@ extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
 	if (!out || cap < 64) return 0;
 	Turn turn;
 	gFrames++;
+	letLoadersWork();
 	jobTick(where());
-	speedTick();
 	const Where at = where(); // the job may have changed the state
 	Json json(out, cap);
 	json.raw("{");
@@ -107,7 +83,7 @@ extern "C" PT_EXPORT int pt_command(const char* line, char* replyText, size_t ca
 		               "goto cave=<cave> [floor=<n>|last] [squad=...] [save=...]\n"
 		               "goto title|title_menu|options|bonus|high_score|captains|file_select|resume|new_game|map|piklopedia|treasure_hoard\n"
 		               "goto vs_select|battle|challenge_select|challenge [stage_no=<n>] [players=1|2]\n"
-		               "every goto also takes skip=0 (watch the cutscenes) and speed=<factor> (pace on the way, default 4)\n"
+		               "every goto also takes skip=0 to watch the cutscenes on the way\n"
 		               "cancel  # drop the running goto\n%s",
 		               actionHelp());
 		if (used > 0 && (size_t)used < cap) listStates(replyText + used, cap - used);
@@ -119,6 +95,11 @@ extern "C" PT_EXPORT int pt_command(const char* line, char* replyText, size_t ca
 		if (!jobActive()) return reply.ok("no job was running");
 		jobCancel("cancelled");
 		return reply.ok("cancelled");
+	}
+	if (strcasecmp(cmd, "loads") == 0) {
+		if (!args.has("fast") && !args.has("slow")) return reply.error("loads fast|slow");
+		gFastLoads = args.has("fast");
+		return reply.ok("loads are %s", gFastLoads ? "fast" : "slow");
 	}
 	return runAction(args, reply, where());
 }

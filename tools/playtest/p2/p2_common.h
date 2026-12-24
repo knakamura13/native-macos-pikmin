@@ -156,11 +156,6 @@ const char* actionHelp();
 void watchTelemetry(Json& json, const Where& at);
 void worldTelemetry(Json& json, const Where& at);
 
-// Game speed, applied every frame: 1 is normal, 0 is as fast as the Mac can.
-void speedTick();
-bool setSpeed(float factor);
-float currentSpeed();
-
 unsigned long frameCount(); // frames presented since the plugin was loaded
 
 #endif // PLAYTEST_P2_COMMON_H

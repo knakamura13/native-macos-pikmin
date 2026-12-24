@@ -753,7 +753,7 @@ const char* actionHelp()
 	       "menu a|b|up|down|left|right|l|r|f1  # menus that the port draws\n"
 	       "captain  # switch captain\n"
 	       "skip  # skip the running cutscene\n"
-	       "speed <factor>  # 1 is normal, 0 is as fast as possible\n";
+	       "loads fast|slow  # fast (default): the game waits for its loader threads between two frames\n";
 }
 
 int runAction(const Args& args, Reply& reply, const Where& at)
@@ -763,11 +763,6 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 	int nth = 1;
 
 	if (strcasecmp(cmd, "menu") == 0) return menuPress(args, reply);
-	if (strcasecmp(cmd, "speed") == 0) {
-		float factor;
-		if (!args.number(1, &factor) || !setSpeed(factor)) return reply.error("speed 0, or 0.1 to 50");
-		return reply.ok("speed %g", factor);
-	}
 	if (strcasecmp(cmd, "unlock") == 0) return unlock(at, args.word(1) ? args.word(1) : "", reply);
 	if (strcasecmp(cmd, "set") == 0) return setValue(at, args, reply);
 	if (strcasecmp(cmd, "skip") == 0) {
