@@ -1,0 +1,14 @@
+{"game": "p1", "note": "title, load a save, land on the Impact Site, walk 300 units", "save": "day3", "steps": [
+  {"press": "START", "until": "ui == 'title_menu'", "times": 5},
+  {"press": "A", "until": "scene == 'file_select'", "times": 3},
+  {"press": "A", "until": "ui == 'files'", "times": 3},
+  {"capture": "files"},
+  {"press": "A", "until": "scene == 'map_select'", "times": 3},
+  {"wait_until": "ui == 'map' and not loading"},
+  {"press": "A", "until": "scene == 'gameplay'", "times": 4},
+  {"wait_until": "control and not loading", "deadline": 30},
+  {"capture": "landed"},
+  {"walk_to": [-70, 1615]},
+  {"expect": "near(-70, 1615, 25)"},
+  {"capture": "walked"}
+]}

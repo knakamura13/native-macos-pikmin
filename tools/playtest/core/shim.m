@@ -143,6 +143,18 @@ static SDL_Window* pt_CreateWindow(const char* title, int x, int y, int w, int h
 }
 INTERPOSE(pt_CreateWindow, SDL_CreateWindow);
 
+// PLAYTEST_MSAA=N gives the window N samples, as a driver setting of the player would.
+static SDL_GLContext pt_GL_CreateContext(SDL_Window* window)
+{
+	const char* samples = getenv("PLAYTEST_MSAA");
+	if (samples && atoi(samples) > 0) {
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, atoi(samples));
+	}
+	return SDL_GL_CreateContext(window);
+}
+INTERPOSE(pt_GL_CreateContext, SDL_GL_CreateContext);
+
 static void pt_ShowWindow(SDL_Window* w) { note_blocked("SDL_ShowWindow"); (void)w; }
 INTERPOSE(pt_ShowWindow, SDL_ShowWindow);
 static void pt_RaiseWindow(SDL_Window* w) { note_blocked("SDL_RaiseWindow"); (void)w; }
@@ -897,7 +909,18 @@ static Uint8 gSample[SAMPLE_W * SAMPLE_H * 4], gPrevSample[SAMPLE_W * SAMPLE_H *
 static unsigned gSampleCount, gSampleEvery = 6;
 static double gLuma, gBusy, gDiff;
 static bool gPictureOk;
-static bool gFaultBlank;
+static bool gFaultBlank, gFaultFreeze;
+
+// Samples per pixel of the window itself, 0 for a normal window.
+static int window_samples(void)
+{
+	GLint drawFbo, samples = 0;
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+	glGetIntegerv(GL_SAMPLES, &samples);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)drawFbo);
+	return samples;
+}
 
 static bool grab(int width, int height, Uint8* rgba)
 {
@@ -915,7 +938,9 @@ static bool grab(int width, int height, Uint8* rgba)
 	glGetIntegerv(GL_PACK_SKIP_PIXELS, &skipPixels);
 	const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST), srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
 
-	GLuint fbo = 0, rbo = 0;
+	// GL refuses to scale while it resolves samples, so such a window is first resolved at its own size.
+	const bool resolve = window_samples() > 0;
+	GLuint fbo = 0, rbo = 0, flatFbo = 0, flatRbo = 0;
 	glGenFramebuffers(1, &fbo);
 	glGenRenderbuffers(1, &rbo);
 	glBindRenderbuffer(GL_RENDERBUFFER, rbo);
@@ -927,9 +952,21 @@ static bool grab(int width, int height, Uint8* rgba)
 	glReadBuffer(GL_BACK);
 	bool ok = glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
 	       && glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	glDisable(GL_SCISSOR_TEST);
+	glDisable(GL_FRAMEBUFFER_SRGB);
+	if (ok && resolve) {
+		glGenFramebuffers(1, &flatFbo);
+		glGenRenderbuffers(1, &flatRbo);
+		glBindRenderbuffer(GL_RENDERBUFFER, flatRbo);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, dw, dh);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, flatFbo);
+		glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, flatRbo);
+		ok = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		if (ok) glBlitFramebuffer(0, 0, dw, dh, 0, 0, dw, dh, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
 	if (ok) {
-		glDisable(GL_SCISSOR_TEST);
-		glDisable(GL_FRAMEBUFFER_SRGB);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, resolve ? flatFbo : 0);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
 		glBlitFramebuffer(0, 0, dw, dh, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -953,6 +990,8 @@ static bool grab(int width, int height, Uint8* rgba)
 	if (srgb) glEnable(GL_FRAMEBUFFER_SRGB);
 	glDeleteFramebuffers(1, &fbo);
 	glDeleteRenderbuffers(1, &rbo);
+	if (flatFbo) glDeleteFramebuffers(1, &flatFbo);
+	if (flatRbo) glDeleteRenderbuffers(1, &flatRbo);
 	return ok;
 }
 
@@ -1160,6 +1199,8 @@ static void fault(const char* name)
 		for (volatile unsigned n = 0;; n++) { }
 	} else if (strcmp(name, "blank") == 0) {
 		gFaultBlank = true;
+	} else if (strcmp(name, "freeze") == 0) {
+		gFaultFreeze = true;
 	} else if (strcmp(name, "crash") == 0) {
 		*(volatile int*)8 = 1;
 	} else if (strcmp(name, "window") == 0) {
@@ -1273,24 +1314,28 @@ static void start_run(void)
 	int w = 0, h = 0, dw = 0, dh = 0;
 	SDL_GetWindowSize(gWindow, &w, &h);
 	SDL_GL_GetDrawableSize(gWindow, &dw, &dh);
-	send_json("{\"start\":1,\"w\":%d,\"h\":%d,\"dw\":%d,\"dh\":%d,\"renderer\":\"%s\"}", w, h, dw, dh, (const char*)glGetString(GL_RENDERER));
+	send_json("{\"start\":1,\"w\":%d,\"h\":%d,\"dw\":%d,\"dh\":%d,\"samples\":%d,\"renderer\":\"%s\"}", w, h, dw, dh, window_samples(), (const char*)glGetString(GL_RENDERER));
 }
 
-static void pt_GL_SwapWindow(SDL_Window* window)
+static void present(SDL_Window* window)
 {
-	gWindow = window;
-	if (gFd < 0) { SDL_GL_SwapWindow(window); return; }
-	if (!gStarted) start_run();
 	gFrame++;
 	if (gFaultBlank) {
 		GLint fbo;
 		GLfloat color[4];
+		GLboolean mask[4];
+		const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+		glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+		glDisable(GL_SCISSOR_TEST);
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fbo);
 		glGetFloatv(GL_COLOR_CLEAR_VALUE, color);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 		glClearColor(0, 0, 0, 1);
 		glClear(GL_COLOR_BUFFER_BIT);
 		glClearColor(color[0], color[1], color[2], color[3]);
+		glColorMask(mask[0], mask[1], mask[2], mask[3]);
+		if (scissor) glEnable(GL_SCISSOR_TEST);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)fbo);
 	}
 	double before = real_ms();
@@ -1327,6 +1372,14 @@ static void pt_GL_SwapWindow(SDL_Window* window)
 	send_line(line, (size_t)n);
 	gCredit--;
 	run_channel();
+}
+
+static void pt_GL_SwapWindow(SDL_Window* window)
+{
+	gWindow = window;
+	if (gFd < 0) { SDL_GL_SwapWindow(window); return; }
+	if (!gStarted) start_run();
+	do present(window); while (gFaultFreeze); // the fault: frames go on, the game's own loop stands still
 }
 INTERPOSE(pt_GL_SwapWindow, SDL_GL_SwapWindow);
 

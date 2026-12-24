@@ -137,6 +137,31 @@ def check_guards(core, folder):
     note("capture shows the drawn picture", None if good else "left %s, right %s" % (left, right), "%dx%d" % (width, height))
     note("capture is at most 960 wide", None if width <= 960 else str(width))
 
+    game = _launch(core, folder, "msaa", {"PLAYTEST_MSAA": 4, "PLAYTEST_SWAP_EVERY": 1})
+    try:
+        for i in range(60):
+            game.next_frame()
+        game.send("shot 1 960 %s" % (game.run_dir / "guard.raw"))
+        shot = None
+        for i in range(3):
+            game.next_frame()
+            shot = shot or game.shots.get(1)
+        samples, problem = (game.start_info or {}).get("samples"), None
+    except (Trip, Crash) as error:
+        samples, shot, problem = None, None, str(error)
+    finally:
+        game.stop()
+    if not problem and samples != 4:
+        problem = "the window has %s samples" % samples
+    if not problem and not (shot and shot["ok"]):
+        problem = "no picture"
+    if not problem:
+        width, height, rgb = read_raw(game.run_dir / "guard.raw")
+        left, right = pixel(0.1, 0.1), pixel(0.9, 0.1)
+        good = left[0] > 200 and left[1] < 60 and right[1] > 200 and right[0] < 60
+        problem = None if good else "left %s, right %s" % (left, right)
+    note("capture of a window with 4 samples", problem)
+
     # "disk" only writes to a file, so this proof is silent even if the guard failed.
     note("F1 trips on a driver that is not dummy (disk)", _expect_trip(core, folder, "audio-disk", "F1", {"SDL_AUDIODRIVER": "disk"}))
     note("F1 trips without SDL_AUDIODRIVER", _expect_trip(core, folder, "audio-default", "F1", {"SDL_AUDIODRIVER": None}))

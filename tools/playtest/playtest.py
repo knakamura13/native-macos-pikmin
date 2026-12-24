@@ -4,7 +4,7 @@
   playtest list
   playtest run <scenario> [--worktree DIR]        for example: playtest run p1/smoke --worktree s3
   playtest state <p1|p2> "<command>" [--then "<command>"] [--worktree DIR]
-  playtest selftest [guards|p1|p2]
+  playtest selftest [guards|p1|p2]                provokes the failsafes on real runs
   playtest build-plugin <worktree> <p1|p2>
 
 Exit codes: 0 pass, 1 expectation failed, 3 failsafe, 4 crash, 5 setup error. See tools/playtest/README.md.
@@ -34,7 +34,9 @@ from runner.watchdog import LIMITS, LogJudge, Trip, resolve_limits  # noqa: E402
 
 PASS, EXPECTATION, FAILSAFE, CRASH, SETUP = 0, 1, 3, 4, 5
 RESULTS = {PASS: "PASS", EXPECTATION: "EXPECTATION FAILED", FAILSAFE: "FAILSAFE", CRASH: "CRASH", SETUP: "SETUP ERROR"}
-SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every"}
+SCENARIO_KEYS = {"game", "note", "save", "settings", "env", "steps", "limits", "log_never", "pads", "pad_type", "speed", "clock", "boot", "plugin", "assets", "swap_every", "msaa", "log_ignore"}
+# These belong to the harness. A run that could set them could leave its folder or lose its guards.
+RESERVED_ENV = ("DYLD_", "PLAYTEST_", "HOME", "TMPDIR", "XDG_", "NECTAR_SAVE_DIR")
 
 
 # -- configuration ---------------------------------------------------------
@@ -110,6 +112,29 @@ def asset_copy(config, name):
     return target
 
 
+def patch_assets(base, patch, target):
+    """`target` becomes the game data `base` with the files of `patch` in place of the originals. A file
+    NAME.hide in `patch` takes NAME away. Everything else is a link, so the shared copy is never written."""
+    target.mkdir()
+    changes = {path.name.lower(): path for path in patch.iterdir() if path.name != ".DS_Store"}
+    for entry in (sorted(base.iterdir()) if base else []):
+        change = changes.get(entry.name.lower())
+        if entry.name.lower() + ".hide" in changes:
+            changes.pop(entry.name.lower() + ".hide")
+        elif change is None:
+            (target / entry.name).symlink_to(entry)
+        elif change.is_dir():
+            patch_assets(entry, change, target / entry.name)
+            changes.pop(entry.name.lower())
+    for change in changes.values():
+        if change.name.endswith(".hide"):
+            raise SetupError("%s hides nothing: the game data has no such file" % change)
+        if change.is_dir():
+            patch_assets(None, change, target / change.name)
+        else:
+            shutil.copyfile(change, target / change.name)
+
+
 def make_run_folder(label, config, scenario, game_name):
     root = home() / "runs"
     root.mkdir(parents=True, exist_ok=True)
@@ -125,7 +150,13 @@ def make_run_folder(label, config, scenario, game_name):
     cwd = run_dir / "game"
     card = cwd / "save" / "card0"
     card.mkdir(parents=True)
-    (cwd / "assets").symlink_to(asset_copy(config, game_name))
+    if scenario.get("assets"):
+        patch = pathlib.Path(scenario["assets"]).expanduser()
+        if not patch.is_dir():
+            raise SetupError("no folder %s with changed assets" % patch)
+        patch_assets(asset_copy(config, game_name), patch, cwd / "assets")
+    else:
+        (cwd / "assets").symlink_to(asset_copy(config, game_name))
     settings = dict(config["settings"], **scenario.get("settings", {}))
     (cwd / config["settings_file"]).write_text("".join("%s = %s\n" % item for item in settings.items()))
     if scenario.get("save"):
@@ -148,8 +179,26 @@ def raise_priority():
         pass
 
 
+def with_options(scenario, options):
+    """The scenario with --env, --set, --assets-patch and --force-msaa of the command line."""
+    scenario = dict(scenario)
+    for key, texts in (("env", options.env), ("settings", options.set)):
+        pairs = [text.partition("=") for text in texts]
+        if not all(name and equals for name, equals, _ in pairs):
+            raise SetupError("--%s needs NAME=VALUE" % ("set" if key == "settings" else key))
+        scenario[key] = dict(scenario.get(key, {}), **{name.strip(): value.strip() for name, _, value in pairs})
+    scenario["assets"] = options.assets_patch or scenario.get("assets")
+    scenario["msaa"] = options.force_msaa or scenario.get("msaa", 0)
+    scenario["log_ignore"] = list(scenario.get("log_ignore", [])) + options.log_ignore
+    for name in scenario["env"]:
+        if name.startswith(RESERVED_ENV):
+            raise SetupError("the variable %s belongs to the harness" % name)
+    return scenario
+
+
 def play_scenario(label, scenario, play, options):
     """Runs one scenario and returns the verdict, which is also written to the run folder."""
+    scenario = with_options(scenario, options)
     name = scenario.get("game") or (options.scenario.split("/")[0] if getattr(options, "scenario", None) else None)
     config = game_config(name)
     boot = config["boot"] if scenario.get("boot", True) is True else scenario["boot"] or []
@@ -164,6 +213,10 @@ def play_scenario(label, scenario, play, options):
     worktree = find_worktree(options.worktree)
     build_dir = worktree / "build" / (options.build or config["build"])
     binary = find_binary(config, build_dir)
+    code_bytes = binary.read_bytes()
+    unknown = sorted(name for name in scenario["settings"] if name.encode() not in code_bytes)
+    if unknown:
+        raise SetupError("this build has no setting %s" % ", ".join(unknown))
     core = games.build_core(games.sdl_library(binary))
     missing = games.uncovered_functions(binary, core)
     if missing:
@@ -174,10 +227,11 @@ def play_scenario(label, scenario, play, options):
 
     speed = options.speed if options.speed is not None else scenario.get("speed", config.get("speed", 4))
     env = {"NECTAR_SAVE_DIR": cwd / "save", "PLAYTEST_SPEED": speed, "PLAYTEST_CLOCK": scenario.get("clock", "virtual"), "PLAYTEST_PADS": scenario.get("pads", 1),
-           "PLAYTEST_PAD_TYPE": scenario.get("pad_type", 1), "PLAYTEST_SWAP_EVERY": scenario.get("swap_every", 10)}
+           "PLAYTEST_PAD_TYPE": scenario.get("pad_type", 1), "PLAYTEST_SWAP_EVERY": scenario.get("swap_every", 1 if scenario["msaa"] else 10),
+           "PLAYTEST_MSAA": scenario["msaa"]}
     env.update(config.get("env", {}))
     env.update(scenario.get("env", {}))
-    judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []))
+    judge = LogJudge(limits["F11"], config.get("log_fatal", []), config.get("log_ignore", []) + scenario["log_ignore"])
     before = games.real_data_snapshot()
     permit = Permit()
     process = session = None
@@ -192,6 +246,9 @@ def play_scenario(label, scenario, play, options):
         process = GameProcess(binary, core, cwd, run_dir, plugin, env, wall_limit=limits["F9_wall"], hang_limit=limits["F10"], on_log=judge.line)
         session = Session(process, config.get("buttons"), scenario.get("limits"), run_dir)
         session.tick()
+        samples = (process.start_info or {}).get("samples")
+        if scenario["msaa"] and samples != scenario["msaa"]:
+            raise SetupError("asked for a window with %s samples, the driver gave %s" % (scenario["msaa"], samples))
         for step, where in steps:
             session.step(step)
         if play:
@@ -211,6 +268,7 @@ def play_scenario(label, scenario, play, options):
     except Exception as error:  # a fault of the harness or of a Python scenario; the game must still end
         code, reason, trace = SETUP, "%s: %s" % (type(error).__name__, error), traceback.format_exc()
     finally:
+        ended = time.monotonic()
         if process:
             process.quit() if code == PASS else process.stop()
         permit.release()
@@ -228,9 +286,12 @@ def play_scenario(label, scenario, play, options):
     verdict = {
         "result": RESULTS[code], "code": code, "failsafe": failsafe, "reason": reason, "scenario": label, "game": name,
         "step": session.step_index if session else 0, "step_name": session.step_name if session else None, "steps_total": len(steps),
+        "step_play_seconds": round(session.watch.time - session.step_began[0], 2) if session else 0,
+        "step_wall_seconds": round(ended - session.step_began[1] - process.sample_seconds, 1) if session else 0,
+        "window_samples": (process.start_info or {}).get("samples") if process else None,
         "play_seconds": round(session.watch.time, 2) if session else 0, "wall_seconds": round(wall, 1), "permit_wait": round(permit.waited, 1),
         "frames": session.state.get("frame", 0) if session else 0, "exit": describe_exit(process.exit_code) if process else None,
-        "binary": str(binary), "worktree": str(worktree), "run_dir": str(run_dir), "speed": speed,
+        "pid": process.process.pid if process else None, "binary": str(binary), "worktree": str(worktree), "run_dir": str(run_dir), "speed": speed,
         "state": {k: v for k, v in session.state.items() if k != "pic"} if session else None,
         "telemetry": [row for row, _ in session.rows] if session else [], "inputs": list(session.inputs) if session else [],
         "replies": session.replies if session else [], "captures": [str(c["png"]) for c in session.captures if c.get("name") and c.get("png")] if session else [],
@@ -313,6 +374,64 @@ def command_state(options):
     return verdict["code"]
 
 
+def selftest_guards(options):
+    """The proof that the core hides, mutes and isolates, again and in full."""
+    core = games.build_core(games.sdl_library(find_binary(game_config("p1"), find_worktree(options.worktree) / "build" / "p1")))
+    results = guards.check_guards(core, home() / "runs" / ("guards-%s" % time.strftime("%Y%m%d-%H%M%S")))
+    for name, problem, detail in results:
+        print("%-4s guards: %s%s" % ("FAIL" if problem else "ok", name, ", " + (problem or detail) if problem or detail else ""), flush=True)
+    return not any(problem for _, problem, _ in results)
+
+
+def check_case(case, verdict, process_alive):
+    """What is wrong with the way a provoked run ended. Empty when the right failsafe stopped it in time."""
+    problems = []
+    wanted, got = case["expect"], verdict["failsafe"] or verdict["result"]
+    if got != wanted:
+        problems.append("ended with %s: %s" % (got, verdict["reason"]))
+    clock = case.get("clock", "play")
+    if verdict["step_%s_seconds" % clock] > case.get("within", 1e9):
+        problems.append("took %.1f s, allowed are %.1f" % (verdict["step_%s_seconds" % clock], case["within"]))
+    if case.get("reason") and case["reason"] not in verdict["reason"]:
+        problems.append("another reason than expected: %s" % verdict["reason"])
+    if process_alive:
+        problems.append("the game still runs")
+    run_dir = pathlib.Path(verdict["run_dir"])
+    if case.get("sheet", True) and not (verdict["sheet"] and verdict["telemetry"] and verdict["inputs"]):
+        problems.append("the verdict lacks pictures, telemetry or inputs")
+    if wanted == "F10" and not (run_dir / "hang.sample.txt").exists():
+        problems.append("no sample of the hanging process")
+    if verdict["real_data_changes"]:
+        problems.append("real data changed: %s" % verdict["real_data_changes"][0])
+    return problems
+
+
+def command_selftest(options):
+    """Every case of <game>/selftest.json provokes one failsafe in the real game."""
+    good, options.scenario = True, None
+    for name in [options.what] if options.what else ["guards", "p1", "p2"]:
+        if name == "guards":
+            good = selftest_guards(options) and good
+            continue
+        path = ROOT / name / "selftest.json"
+        if not path.exists():
+            print("FAIL %s: no %s" % (name, path))
+            good = False
+            continue
+        for case in json.loads(path.read_text()):
+            if options.only and case["name"] not in options.only:
+                continue
+            verdict = play_scenario("selftest-" + case["name"], dict(case["scenario"], game=name), None, options)
+            alive = verdict["pid"] and subprocess.run(["/bin/ps", "-p", str(verdict["pid"])], stdout=subprocess.DEVNULL).returncode == 0
+            problems = check_case(case, verdict, alive)
+            good = good and not problems
+            print("%-4s %s %-10s %-5s after %4.1f s of play, %4.1f s of wall clock: %s" % (
+                "FAIL" if problems else "ok", name, case["name"], case["expect"], verdict["step_play_seconds"], verdict["step_wall_seconds"],
+                "; ".join(problems) + "  " + verdict["run_dir"] if problems else verdict["reason"].splitlines()[0][:130]), flush=True)
+    print("selftest %s" % ("passed" if good else "FAILED"))
+    return PASS if good else EXPECTATION
+
+
 def command_build_plugin(options):
     return subprocess.call([str(ROOT / "build_plugin.sh"), options.worktree, options.game], env=dict(os.environ, PLAYTEST_CACHE=str(games.cache())))
 
@@ -326,6 +445,11 @@ def main():
         sub.add_argument("--worktree", help="worktree whose build runs, a path or a slot name")
         sub.add_argument("--build", help="folder below <worktree>/build, for example p1-asan")
         sub.add_argument("--speed", type=float, help="play at most this many times faster than real time, 0 for no limit")
+        sub.add_argument("--env", action="append", default=[], metavar="NAME=VALUE", help="environment variable of the game")
+        sub.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="line of the run's pikmin_settings.conf")
+        sub.add_argument("--assets-patch", metavar="DIR", help="files that replace the game data's own; NAME.hide takes NAME away")
+        sub.add_argument("--log-ignore", action="append", default=[], metavar="REGEX", help="log lines that F11 accepts, to look behind a known error")
+        sub.add_argument("--force-msaa", type=int, default=0, metavar="N", help="a window with N samples per pixel")
 
     sub = commands.add_parser("run")
     sub.add_argument("scenarios", nargs="+")
@@ -340,6 +464,11 @@ def main():
     sub.add_argument("--save", help="save fixture")
     common(sub)
     sub.set_defaults(run=command_state)
+    sub = commands.add_parser("selftest")
+    sub.add_argument("what", nargs="?", choices=("guards", "p1", "p2"))
+    sub.add_argument("--only", action="append", default=[], metavar="CASE")
+    common(sub)
+    sub.set_defaults(run=command_selftest)
     sub = commands.add_parser("build-plugin")
     sub.add_argument("worktree")
     sub.add_argument("game")
