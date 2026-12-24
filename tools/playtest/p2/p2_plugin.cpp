@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "Game/MemoryCard/Mgr.h"
+#include "JSystem/JUtility/JUTVideo.h"
 #include "System.h"
 
 extern "C" void pc_sched_host_begin(void);
@@ -53,6 +54,10 @@ extern "C" PT_EXPORT int pt_telemetry(char* out, size_t cap)
 	if (!out || cap < 64) return 0;
 	Turn turn;
 	gFrames++;
+	// On the virtual clock the first field after JUTVideo's constructor is 0
+	// ticks long, and JFWDisplay::calcCombinationRatio would add 0 forever.
+	// 670000 is the constructor's own start value.
+	if (sys && JUTVideo::sVideoInterval == 0) JUTVideo::sVideoInterval = 670000;
 	letLoadersWork();
 	jobTick(where());
 	const Where at = where(); // the job may have changed the state
