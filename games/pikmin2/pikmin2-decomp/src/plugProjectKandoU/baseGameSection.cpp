@@ -1940,8 +1940,17 @@ void BaseGameSection::draw_Ogawa2D(Graphics& gfx)
 	gfx.mPerspGraph.setPort();
 #ifdef PIKI_PC_PORT
 	// Los efectos del HUD anclado (medidor de tesoros, espráis) salen con él
-	// de la zona 4:3. Los de otras pantallas siguen recortados.
-	const bool hudEffects = gPcHudDrawn;
+	// de la zona 4:3. Los de otras pantallas siguen recortados. Al empezar una
+	// escena el HUD desaparece antes que sus efectos: un segundo de margen.
+	static f32 hudEffectTime = 0.0f;
+	if (gPcHudDrawn) {
+		hudEffectTime = 1.0f;
+	} else if (moviePlayer && moviePlayer->isFlag(MVP_IsActive)) {
+		hudEffectTime -= sys->mDeltaTime;
+	} else {
+		hudEffectTime = 0.0f;
+	}
+	const bool hudEffects = hudEffectTime > 0.0f;
 	if (hudEffects) pc_gfx_p2_2d_widen_noclip(1);
 #endif
 	particle2dMgr->draw(false, 0);
