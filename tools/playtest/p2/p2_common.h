@@ -152,6 +152,10 @@ void listStates(char* out, size_t cap);
 
 // ------------------------------------------------------- commands and watch list
 
+// "red bulborb,dwarf bulbear": the Piklopedia lists these creatures and no others.
+// With apply false it only checks the names. Returns the number, or -1 and why.
+int setPiklopedia(const char* list, bool apply, char* why, size_t cap);
+
 int runAction(const Args& args, Reply& reply, const Where& at);
 const char* actionHelp();
 void watchTelemetry(Json& json, const Where& at);

@@ -1,0 +1,16 @@
+{
+  "game": "p2",
+  "note": "Hard file, Wistful Wild, 80 purple Pikmin at the Doomsday Apparatus",
+  "save": "day18",
+  "steps": [
+    {"command": "goto stage=wistful_wild hard=1 squad=purple:80:flower"},
+    {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "movie is not None or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'gameplay' and course == 'wistful_wild' and save.hard and pikmin.squad_by_colour.purple == 80"},
+    {"command": "find treasure"},
+    {"command": "near doomsday_apparatus dist=80"},
+    {"wait": 2},
+    {"capture": "doomsday"}
+  ]
+}

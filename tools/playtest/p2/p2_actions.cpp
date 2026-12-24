@@ -1,6 +1,8 @@
 // Commands that act on the running game at once, and the object finder.
 #include "p2_common.h"
 
+#include <sys/stat.h>
+
 #include "Dolphin/pad.h"
 #include "Game/AIConstants.h"
 #include "Game/Cave/Info.h"
@@ -626,6 +628,90 @@ static int setValue(const Where& at, const Args& args, Reply& reply)
 	return reply.ok("%s is %g", what, value);
 }
 
+int setPiklopedia(const char* list, bool apply, char* why, size_t cap)
+{
+	TekiStat::Mgr& stats = playData->mTekiStatMgr;
+	if (apply)
+		for (int i = 0; i < stats.mCount; i++) stats.getTekiInfo(i)->mState.clear();
+	int count = 0;
+	char name[64];
+	for (const char* at = list; *at;) {
+		const size_t len = strcspn(at, ",");
+		snprintf(name, sizeof(name), "%.*s", (int)len, at);
+		at += len + (at[len] ? 1 : 0);
+		const int id = findEnemy(name);
+		if (id < 0) {
+			snprintf(why, cap, "no creature named %s", name);
+			return -1;
+		}
+		count++;
+		if (!apply) continue;
+		TekiStat::Info* info = stats.getTekiInfo(id);
+		if (info->mKilledTekiCount == 0) info->mKilledTekiCount = 1;
+		info->mState.set(TEKISTAT_STATE_UPDATED | TEKISTAT_STATE_OUT_OF_DATE);
+	}
+	return count;
+}
+
+// A valid captain of the model maker: a coloured box on three of Olimar's joints.
+// Settings p2Captain1Id and p2Captain2Id choose it on the Captains screen, which
+// reads the folder each time it opens. The working directory is the run's own.
+static int writePack(const Args& args, Reply& reply)
+{
+	const char* name = args.word(1);
+	unsigned rgb     = 0;
+	if (!name || !args.word(2) || sscanf(args.word(2), "%6x", &rgb) != 1 || strpbrk(name, "/.")) return reply.error("pack <folder name> <RRGGBB>");
+	static const char* const kBones[] = { "sebonjnt", "headjnt", "kosinull" };
+	static const float kFaces[6][5][3] = {
+		{ { 1, 0, 0 }, { 1, -1, -1 }, { 1, 1, -1 }, { 1, 1, 1 }, { 1, -1, 1 } },
+		{ { -1, 0, 0 }, { -1, -1, 1 }, { -1, 1, 1 }, { -1, 1, -1 }, { -1, -1, -1 } },
+		{ { 0, 1, 0 }, { -1, 1, -1 }, { -1, 1, 1 }, { 1, 1, 1 }, { 1, 1, -1 } },
+		{ { 0, -1, 0 }, { -1, -1, 1 }, { -1, -1, -1 }, { 1, -1, -1 }, { 1, -1, 1 } },
+		{ { 0, 0, 1 }, { 1, -1, 1 }, { 1, 1, 1 }, { -1, 1, 1 }, { -1, -1, 1 } },
+		{ { 0, 0, -1 }, { -1, -1, -1 }, { -1, 1, -1 }, { 1, 1, -1 }, { 1, -1, -1 } },
+	};
+	char path[256];
+	mkdir("Load", 0755);
+	mkdir("Load/Characters", 0755);
+	snprintf(path, sizeof(path), "Load/Characters/%s", name);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "Load/Characters/%s/model.nhm", name);
+	FILE* model = fopen(path, "wb");
+	if (!model) return reply.error("cannot write %s", path);
+	const u32 kBoneCount = sizeof(kBones) / sizeof(kBones[0]);
+	const u32 head[3]    = { 1, kBoneCount, 1 };
+	fwrite("NHM1", 1, 4, model);
+	fwrite(head, 4, 3, model);
+	for (const char* bone : kBones) {
+		const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+		fputc((int)strlen(bone), model);
+		fputs(bone, model);
+		fwrite(identity, 4, 16, model);
+	}
+	const u32 mesh[4] = { kBoneCount * 6 * 6, 4, 4, 64 }; // vertices, texture size, texture bytes
+	fwrite(mesh, 4, 4, model);
+	for (u8 bone = 0; bone < kBoneCount; bone++)
+		for (const auto& face : kFaces)
+			for (int corner : { 0, 1, 2, 0, 2, 3 }) {
+				const float* p       = face[corner + 1];
+				const float vertex[8] = { p[0] * 2.5f, p[1] * 2.5f, p[2] * 2.5f, face[0][0], face[0][1], face[0][2], 0.5f, 0.5f };
+				const u8 bones[4]     = { bone, 0, 0, 0 };
+				const float weight[4] = { 1, 0, 0, 0 };
+				fwrite(vertex, 4, 8, model);
+				fwrite(bones, 1, 4, model);
+				fwrite(weight, 4, 4, model);
+			}
+	const u8 texel[4] = { u8(rgb >> 16), u8(rgb >> 8), u8(rgb), 255 };
+	for (int i = 0; i < 16; i++) fwrite(texel, 1, 4, model);
+	fclose(model);
+	snprintf(path, sizeof(path), "Load/Characters/%s/character.json", name);
+	FILE* info = fopen(path, "w");
+	if (!info) return reply.error("cannot write %s", path);
+	fprintf(info, "{\"format\": 2, \"name\": \"%s\", \"author\": \"test\", \"target\": \"captain\", \"skeleton\": \"olimar\"}\n", name);
+	fclose(info);
+	return reply.ok("captain %s written", name);
+}
+
 static int openPause(const Where& at, Reply& reply)
 {
 	if (!at.mWorld || !hasControl(at)) return reply.retry("the captain is not free to pause yet");
@@ -720,6 +806,7 @@ const char* actionHelp()
 	       "open pause|onion <colour>|ship|cave [name]|hole|geyser\n"
 	       "menu a|b|up|down|left|right|l|r|f1  # menus that the port draws\n"
 	       "captain  # switch captain\n"
+	       "pack <folder name> <RRGGBB>  # writes a custom captain into the run's own game folder\n"
 	       "skip  # skip the running cutscene\n"
 	       "loads fast|slow  # fast (default): the game waits for its loader threads between two frames\n";
 }
@@ -731,6 +818,7 @@ int runAction(const Args& args, Reply& reply, const Where& at)
 	int nth = 1;
 
 	if (strcasecmp(cmd, "menu") == 0) return menuPress(args, reply);
+	if (strcasecmp(cmd, "pack") == 0) return writePack(args, reply);
 	if (strcasecmp(cmd, "unlock") == 0) return unlock(at, args.word(1) ? args.word(1) : "", reply);
 	if (strcasecmp(cmd, "set") == 0) return setValue(at, args, reply);
 	if (strcasecmp(cmd, "skip") == 0) {

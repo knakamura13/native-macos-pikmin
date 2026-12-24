@@ -1,0 +1,20 @@
+{
+  "game": "p2",
+  "note": "2-Player Battle with two custom captains, the case of upstream #401. The baseline crashes while the arena loads.",
+  "save": "day14",
+  "pads": 2,
+  "settings": {"p2Captain1Id": "test-red-captain-long-name", "p2Captain2Id": "test-green-captain-long-name"},
+  "steps": [
+    {"command": "pack test-red-captain-long-name E02020"},
+    {"command": "pack test-green-captain-long-name 20C040"},
+    {"command": "goto battle"},
+    {"wait_until": "scene == 'captains_screen'", "deadline": 30},
+    {"capture": "captains"},
+    {"wait_until": "scene == 'vs_select' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "scene == 'battle' or job.status == 'done'", "deadline": 30},
+    {"wait_until": "job.status == 'done'", "deadline": 30},
+    {"expect": "scene == 'battle' and vs.versus and vs.players == 2"},
+    {"log_expect": "\\[P2 Characters\\] loaded"},
+    {"capture": "battle"}
+  ]
+}

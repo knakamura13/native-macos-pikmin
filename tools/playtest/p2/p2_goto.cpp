@@ -113,6 +113,8 @@ struct Job {
 	int mStage; // battle or challenge stage, 0 based
 	int mPlayers;
 	SquadSpec mSquad;
+	char mCreatures[200]; // empty keeps the Piklopedia of the save
+	int mHard;            // 1 or 0, -1 keeps the difficulty of the save
 	float mSun; // negative: leave the clock alone
 	bool mAtGiven;
 	float mAt[2];
@@ -272,6 +274,8 @@ static void launch(const Where& at)
 		return;
 	}
 	if (gJob.mDay > 0) gameSystem->mTimeMgr->mDayCount = gJob.mDay - 1;
+	// What loading a file with this header byte does (pc_p2_rules.h).
+	if (gJob.mHard >= 0) pc_p2_rules_adopt(gJob.mHard ? PC_P2_RULE_HARD : 0);
 	refreshCaptains();
 	const bool world = at.mWorld;
 	if (world) leaveWorld(at);
@@ -477,6 +481,8 @@ static void tickMap(const Where& at)
 	}
 	if (gJob.mTarget == T_Piklopedia || gJob.mTarget == T_TreasureHoard) {
 		if (++gJob.mSettle < 30 || loadsPending()) return;
+		char why[120];
+		if (gJob.mCreatures[0]) setPiklopedia(gJob.mCreatures, true, why, sizeof(why));
 		SingleGame::ZukanState::Arg arg;
 		arg.mStartMode   = gJob.mTarget == T_Piklopedia ? SingleGame::ZukanType_Enemy : SingleGame::ZukanType_Item;
 		arg.mCourseIndex = gJob.mCourse;
@@ -719,6 +725,7 @@ int jobStart(const Args& args, Reply& reply)
 	gJob.mStage   = args.getInt("stage_no", 1) - 1;
 	gJob.mPlayers = args.getInt("players", 1);
 	gJob.mSun     = -1.0f;
+	gJob.mHard    = args.getInt("hard", -1);
 	gJob.mSquad.clear();
 	for (int i = 1; i < args.mCount; i++) {
 		const size_t used = strlen(gJob.mText);
@@ -753,6 +760,13 @@ int jobStart(const Args& args, Reply& reply)
 	if (const char* squad = args.get("squad")) {
 		char why[120];
 		if (!gJob.mSquad.parse(squad, why, sizeof(why))) return reply.error("squad: %s", why);
+	}
+	if (const char* list = args.get("creatures")) {
+		char why[120];
+		if (gJob.mTarget != T_Piklopedia) return reply.error("creatures= belongs to goto piklopedia");
+		if (setPiklopedia(list, false, why, sizeof(why)) < 0) return reply.error("creatures: %s", why);
+		if (strlen(list) >= sizeof(gJob.mCreatures)) return reply.error("creatures: the list is too long");
+		snprintf(gJob.mCreatures, sizeof(gJob.mCreatures), "%s", list);
 	}
 	if (const char* sun = args.get("sun")) {
 		gJob.mSun = strtof(sun, nullptr);

@@ -1,5 +1,6 @@
 // Reads where the game is: section, state, open screen, captain, Pikmin, day.
 #include "p2_common.h"
+#include "pc_p2_rules.h"
 
 #include <typeinfo>
 
@@ -224,7 +225,9 @@ static void selectionJson(Json& json, const Where& at, const char* ui)
 		json.str("ui_sel", courseName(course));
 	} else if (at.mSingle && at.mState == SingleGame::SGS_Zukan && !isLoading(at)) {
 		const bool items = Screen::gGame2DMgr->isZukanItem();
-		json.integer("ui_sel", items ? Screen::gGame2DMgr->getZukanItemCurrSelectId() : Screen::gGame2DMgr->getZukanEnemyCurrSelectId());
+		const int id     = items ? Screen::gGame2DMgr->getZukanItemCurrSelectId() : Screen::gGame2DMgr->getZukanEnemyCurrSelectId();
+		if (items) json.integer("ui_sel", id);
+		else json.str("ui_sel", id < 0 ? "none" : enemyName(id));
 	} else {
 		json.null("ui_sel");
 	}
@@ -483,6 +486,7 @@ static void storyJson(Json& json, const Where& at)
 	json.integer("pokos", playData->mPokoCount);
 	json.integer("cave_pokos", playData->mCavePokoCount);
 	json.integer("treasures", playData->mTreasureCount);
+	json.boolean("hard", pc_hardmode_active_c() != 0);
 	json.boolean("debt_paid", playData->isStoryFlag(STORY_DebtPaid));
 	json.integer("spicy", playData->mSprayCount[0]);
 	json.integer("bitter", playData->mSprayCount[1]);

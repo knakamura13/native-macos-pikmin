@@ -1,15 +1,18 @@
 {
   "game": "p2",
-  "note": "Piklopedia and Treasure Hoard, one step down in each list",
-  "save": "day18",
+  "note": "Piklopedia that lists exactly three creatures, two steps to the right",
+  "save": "day14",
   "steps": [
-    {"command": "goto piklopedia"},
+    {"command": "goto piklopedia creatures=red_bulborb,dwarf_red_bulborb,honeywisp"},
     {"wait_until": "scene == 'file_select' or job.status == 'done'", "deadline": 30},
     {"wait_until": "job.status == 'done'", "deadline": 30},
     {"expect": "scene == 'piklopedia' and ui == 'piklopedia' and ui_sel is not None"},
     {"capture": "piklopedia"},
-    {"press": "DOWN", "until": "changed('ui_sel')", "times": 3},
+    {"hold": {"stick": [1, 0]}, "seconds": 2, "until": "changed('ui_sel')"},
     {"wait": 1},
-    {"capture": "piklopedia_down"}
+    {"capture": "second"},
+    {"hold": {"stick": [1, 0]}, "seconds": 2, "until": "changed('ui_sel')"},
+    {"wait": 1},
+    {"capture": "third"}
   ]
 }
