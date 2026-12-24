@@ -466,16 +466,20 @@ static int spawnEnemy(const Where& at, const Args& args, Reply& reply)
 	Navi* navi        = activeNavi(at);
 	const int poolId  = EnemyInfoFunc::getEnemyInfo(id, 0xFFFF) ? EnemyNumInfo::getOriginalEnemyID(id) : id;
 	EnemyMgrBase* mgr = generalEnemyMgr->getEnemyMgr(poolId);
-	if (!mgr) {
+	if (!mgr || mgr->mNumObjects >= mgr->mObjLimit) {
+		// Which kinds this map has loaded, with a free place in their pool.
 		size_t used = 0;
-		char loaded[600];
-		loaded[0] = 0;
-		for (EnemyMgrNode* node = static_cast<EnemyMgrNode*>(generalEnemyMgr->mEnemyMgrNode.mChild); node && used < sizeof(loaded);
-		     node               = static_cast<EnemyMgrNode*>(node->mNext))
-			used += snprintf(loaded + used, sizeof(loaded) - used, "%s%s", used ? ", " : "", enemyName(node->mEnemyID));
-		return reply.error("%s is not loaded on this map. Loaded: %s", enemyName(id), loaded);
+		char free[600];
+		free[0] = 0;
+		for (EnemyMgrNode* node = static_cast<EnemyMgrNode*>(generalEnemyMgr->mEnemyMgrNode.mChild); node && used < sizeof(free);
+		     node               = static_cast<EnemyMgrNode*>(node->mNext)) {
+			EnemyMgrBase* pool = generalEnemyMgr->getEnemyMgr(node->mEnemyID);
+			if (pool && pool->mNumObjects < pool->mObjLimit)
+				used += snprintf(free + used, sizeof(free) - used, "%s%s", used ? ", " : "", enemyName(node->mEnemyID));
+		}
+		return reply.error("%s: %s. Free on this map: %s", enemyName(id), mgr ? "all of this map are alive already" : "not loaded on this map",
+		                   free[0] ? free : "none");
 	}
-	if (mgr->mNumObjects >= mgr->mObjLimit) return reply.error("all %d %s of this map are alive already", mgr->mObjLimit, enemyName(id));
 	EnemyBirthArg arg;
 	const float dist = args.get("dist") ? strtof(args.get("dist"), nullptr) : 150.0f;
 	arg.mPosition    = spotBeside(navi->getPosition(), dist, navi->getPosition());
