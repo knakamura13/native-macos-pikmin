@@ -381,7 +381,8 @@ def command_state(options):
     steps = [{"command": options.command}] if options.command else []
     if not steps and not options.map:
         raise SetupError("state needs a command or --map")
-    steps += [{"wait_until": options.until, "deadline": 30}]
+    until = options.until or game_config(options.game)["state_until"]
+    steps += [{"wait_until": until, "deadline": 30}]
     steps += [{"command": command} for command in options.then]
     if options.then:
         steps.append({"wait": 1})
@@ -482,7 +483,7 @@ def main():
     sub.add_argument("game")
     sub.add_argument("command", nargs="?")
     sub.add_argument("--then", action="append", default=[], help="another plugin command in that state")
-    sub.add_argument("--until", default="scene == 'gameplay' and control and not loading", help="condition that says the state is reached")
+    sub.add_argument("--until", help="condition that says the state is reached, default: state_until in the game's game.json")
     sub.add_argument("--save", help="save fixture")
     common(sub)
     sub.set_defaults(run=command_state)

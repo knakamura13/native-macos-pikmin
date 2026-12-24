@@ -11,6 +11,7 @@
   "buttons": {"Z": 10, "L": 9, "R": "rt"},
   "log_fatal": ["\\bPANIC\\b", "^Assertion", "[Aa]ssertion failed", "GL error", "GL_INVALID", "terminate called", "libc\\+\\+abi: terminating", "\\[PC GX (uniform|check)\\]"],
   "log_ignore": [],
+  "state_until": "scene == 'gameplay' and control and not loading",
   "boot": [
     {"wait_until": "scene == 'title' and not loading", "deadline": 30}
   ]

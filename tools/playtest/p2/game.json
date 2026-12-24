@@ -9,5 +9,6 @@
   "buttons": {"Z": 10, "L": 9, "R": "rt"},
   "log_fatal": ["\\[PC Port\\] GL Error"],
   "log_ignore": [],
+  "state_until": "job.status == 'done'",
   "boot": []
 }

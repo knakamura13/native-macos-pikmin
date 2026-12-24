@@ -5,11 +5,11 @@ hidden, muted game. `goto` moves through the game's own states, so no menu press
 
 ```text
 playtest run p2/scenarios/smoke.json [--worktree s6]
-playtest state p2 "state cave_wfg squad=red:40" --until "job.status == 'done'" --save day14
+playtest state p2 "state cave_wfg squad=red:40" --save day14
 playtest selftest p2
 ```
 
-`state` needs that `--until`, because its default only knows Pikmin 1's end of a `goto`. A run takes 4 to 10 seconds of wall clock.
+`state` waits until `job.status` is `done`. A command that starts no `goto`, such as `help`, needs its own `--until`. A run takes 4 to 10 seconds of wall clock.
 
 ## Scenarios
 

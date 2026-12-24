@@ -10,6 +10,7 @@ playtest list                                      # scenarios and save fixtures
 playtest run p1/smoke --worktree s3 --repeat 2     # a scenario by name or by path, on the build of a worktree
 playtest state p1 "goto stage=forest day=5" --then "squad red 20 flower"
 playtest state p1 "help"  --until "scene == 'title'"   # the commands of the game's plugin, in verdict.json
+playtest state p2 "state cave_wfg squad=red:40" --save day14   # Pikmin 2, see p2/README.md
 playtest state p1 --map dew                        # a map editor template, or a path to a map.json
 ```
 

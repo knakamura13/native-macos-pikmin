@@ -28,7 +28,7 @@ MAX_FRAME_TIME = 0.05
 FLAT_SHARE = 0.004      # share of picture samples that may differ from the common colour in a "flat" picture
 STILL_SHARE = 0.0005    # share of samples that may change in a "still" picture
 WALL_DISTANCE = 15.0    # units
-PLAY_SCENES = ("gameplay", "cave")
+PLAY_SCENES = ("gameplay", "cave", "battle", "challenge")
 
 
 class Trip(Exception):
