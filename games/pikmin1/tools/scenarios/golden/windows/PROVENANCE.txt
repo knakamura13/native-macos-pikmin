@@ -1,0 +1,4 @@
+runner: Windows X64, image win25-vs2026 20261213.340.1
+commit: d2f026a00c8a1f8d94bcdc3d5575a6d124bc327a
+date: 2026-12-25T03:24:13Z
+mesa: mingw-w64-x86_64-mesa 26.3.2-1
