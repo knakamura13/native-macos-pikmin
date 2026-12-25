@@ -1,5 +1,4 @@
-runner: Linux X64, image ubuntu24 20261101.360.1
-commit: d65f4816963bda8d05967763152b635da02ba578
-date: 2026-11-08T22:56:48Z
-mesa: 25.2.8-0ubuntu0.24.04.4
-ci-pin: 25.2.8-0ubuntu0.24.04.5
+runner: Linux X64, image ubuntu24 20261129.29.1
+commit: d2f026a00c8a1f8d94bcdc3d5575a6d124bc327a
+date: 2026-12-25T03:22:05Z
+mesa: 25.2.8-0ubuntu0.24.04.5
