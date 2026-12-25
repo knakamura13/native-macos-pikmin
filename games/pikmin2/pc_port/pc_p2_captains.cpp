@@ -1,4 +1,5 @@
 #include "pc_p2_captains.h"
+#include "pc_host_alloc.h"
 
 #include "nectar_assets/charpack.h"
 
@@ -133,6 +134,7 @@ bool pc_p2_character_is_pikmin(int character) { return character >= 0 && charact
 
 void pc_p2_custom_characters_scan(void)
 {
+	PcHostAllocScope hostAlloc; // la lista vive más que la sección
 	sCustomScanned = true;
 	sCustom.clear();
 	// El juego corre en su carpeta (ahí están assets/ y Load/), como en Pikmin 1.
@@ -305,6 +307,19 @@ bool pc_p2_captain_tint_for_model(const void* j3dModel, float rgb[3])
 			for (int c = 0; c < 3; c++) {
 				rgb[c] = -(rgb[c] * 2.2f + 0.001f);
 			}
+			return true;
+		}
+	}
+	return false;
+}
+
+bool pc_p2_captain_model_is_guide(const void* j3dModel)
+{
+	if (!j3dModel) {
+		return false;
+	}
+	for (int navi = 0; navi < 2; navi++) {
+		if (sModels[navi][1] == j3dModel || sModels[navi][2] == j3dModel) {
 			return true;
 		}
 	}

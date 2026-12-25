@@ -410,6 +410,7 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
         ${PC_PORT_DIR}/pc_livesplit.cpp
         ${PC_PORT_DIR}/dolphin_stubs/p2_gx_stubs.cpp
         ${PC_PORT_DIR}/dolphin_stubs/p2_os_host.cpp
+        ${PC_PORT_DIR}/dolphin_stubs/pc_dvd_open.cpp
         ${PC_PORT_DIR}/dolphin_stubs/pc_thp.cpp
         ${PC_PORT_DIR}/dolphin_stubs/card_stubs.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/dolphin_stubs/pc_card_save_root.cpp
@@ -622,6 +623,41 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
             ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/dolphin_stubs/pc_host_readable_test.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/dolphin_stubs/pc_host_readable_os.cpp
         )
+        # Card calls against a save folder the system refuses to examine. Same
+        # test source as Pikmin 1 (../../tests).
+        pikmin2_add_host_test(p2_card_folder_error_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/pc_card_folder_error_test.cpp
+            ${PC_PORT_DIR}/dolphin_stubs/card_stubs.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/dolphin_stubs/pc_card_save_root.cpp
+        )
+
+        # Archives that are missing, damaged or held by another program: the
+        # real JKRArchive::mount over a few small files.
+        set(P2_JKERNEL_DIR ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel)
+        add_library(p2_dvd_open_jkr OBJECT
+            ${P2_JKERNEL_DIR}/JKRArchivePri.cpp
+            ${P2_JKERNEL_DIR}/JKRArchivePub.cpp
+            ${P2_JKERNEL_DIR}/JKRDisposer.cpp
+            ${P2_JKERNEL_DIR}/JKRDvdFile.cpp
+            ${P2_JKERNEL_DIR}/JKRDvdRipper.cpp
+            ${P2_JKERNEL_DIR}/JKRExpHeap.cpp
+            ${P2_JKERNEL_DIR}/JKRFile.cpp
+            ${P2_JKERNEL_DIR}/JKRFileLoader.cpp
+            ${P2_JKERNEL_DIR}/JKRHeap.cpp
+            ${P2_JKERNEL_DIR}/JKRMemArchive.cpp
+            ${PIKMIN2_DECOMP_DIR}/src/JSystem/JSupport/JSUList.cpp
+        )
+        target_compile_options(p2_dvd_open_jkr PRIVATE ${LEGACY_COMPILE_OPTIONS})
+        target_include_directories(p2_dvd_open_jkr PRIVATE ${PC_PORT_DIR})
+        pikmin2_add_host_test(p2_dvd_open_test
+            ${PC_PORT_DIR}/dolphin_stubs/pc_dvd_open_test.cpp
+            ${PC_PORT_DIR}/dolphin_stubs/pc_dvd_open.cpp
+            $<TARGET_OBJECTS:p2_dvd_open_jkr>
+        )
+        target_link_libraries(p2_dvd_open_test PRIVATE ${CMAKE_DL_LIBS})
+        # It writes its files into the current directory.
+        set_tests_properties(p2_dvd_open_test PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" TIMEOUT 30)
         # Touch control layer: simulated fingers in, PAD_* buttons and stick
         # out. Same test source as Pikmin 1 (../../tests); renderer, window and
         # settings are stubbed, so it needs no GPU, window or art. The layer is
@@ -661,12 +697,23 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
             ${PC_PORT_DIR}/audio/pc_envelope_test.cpp
             ${PC_PORT_DIR}/audio/pc_envelope.cpp
         )
+        # Movies that are missing or damaged must end. Fake clock, no audio
+        # device, nothing drawn.
+        pikmin2_add_host_test(p2_thp_test
+            ${PC_PORT_DIR}/dolphin_stubs/pc_thp_test.cpp
+            ${PC_PORT_DIR}/dolphin_stubs/pc_thp.cpp
+        )
+        target_compile_definitions(p2_thp_test PRIVATE SDL_GetTicks=pc_thp_test_ticks)
+        target_include_directories(p2_thp_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
         pikmin2_add_host_test(p2_postprocess_test
             ${PC_PORT_DIR}/gl/pc_postprocess_test.cpp
             ${PC_PORT_DIR}/gl/pc_postprocess.cpp
         )
         pikmin2_add_host_test(p2_captain_preview_layout_test
             ${PC_PORT_DIR}/pc_p2_captain_preview_layout_test.cpp
+        )
+        pikmin2_add_host_test(p2_zukan_rows_test
+            ${PC_PORT_DIR}/pc_p2_zukan_rows_test.cpp
         )
         # Ranuras de los personajes del creador de modelos (Load/Characters).
         pikmin2_add_host_test(p2_custom_characters_test
@@ -681,8 +728,23 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
             ${PC_PORT_DIR}/gl/pc_tev_shader_test.cpp
             ${PC_PORT_DIR}/gl/pc_tev_shader.cpp
         )
+        pikmin2_add_host_test(p2_mesh_arena_test
+            ${PC_PORT_DIR}/gl/pc_mesh_arena_test.cpp
+        )
         pikmin2_add_host_test(p2_gx_vertex_decode_test
             ${PC_PORT_DIR}/gl/pc_gx_vertex_decode_test.cpp
+        )
+        # How the finished frame reaches the window (same test as Pikmin 1)
+        pikmin2_add_host_test(p2_present_path_test
+            ${CMAKE_CURRENT_SOURCE_DIR}/../pikmin1/pc_port/gl/pc_present_path_test.cpp
+        )
+
+        pikmin2_add_host_test(p2_gx_texgen_test
+            ${PC_PORT_DIR}/gl/pc_gx_texgen_test.cpp
+        )
+
+        pikmin2_add_host_test(p2_texture_filter_test
+            ${PC_PORT_DIR}/gl/pc_gfx_texture_filter_test.cpp
         )
         pikmin2_add_host_test(p2_mtx_interp_test
             ${PC_PORT_DIR}/timing/pc_mtx_interp_test.cpp
@@ -702,6 +764,9 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
         pikmin2_add_host_test(p2_menu_pointer_test
             ${PC_PORT_DIR}/pc_menu_pointer_test.cpp
             ${PC_PORT_DIR}/pc_menu_pointer.cpp
+        )
+        pikmin2_add_host_test(p2_shore_probe_test
+            ${PC_PORT_DIR}/pc_shore_probe_test.cpp
         )
         pikmin2_add_host_test(p2_pause_key_test
             ${PC_PORT_DIR}/pc_pause_key_test.cpp
@@ -763,22 +828,35 @@ if(PIKMIN2_ENABLE_PORT_LAYER)
             ${PC_PORT_DIR}/timing/pc_render_phase.cpp
         )
 
-        # Touch layer lists vs section heaps (issue #238). Links the real
-        # JKRHeap/JKRExpHeap (and their global operator new/delete) so a section
-        # heap can be made current and torn down around the touch calls.
+        # The real JKRHeap/JKRExpHeap (and their global operator new/delete), for
+        # tests that make a section heap current around the code they check.
+        add_library(p2_test_jkr_heap OBJECT
+            ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRHeap.cpp
+            ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRExpHeap.cpp
+            ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRDisposer.cpp
+            ${PIKMIN2_DECOMP_DIR}/src/JSystem/JSupport/JSUList.cpp
+        )
+        target_compile_options(p2_test_jkr_heap PRIVATE ${LEGACY_COMPILE_OPTIONS})
+        target_include_directories(p2_test_jkr_heap PRIVATE ${PC_PORT_DIR})
+
+        # Custom character data vs section heaps.
+        pikmin2_add_host_test(p2_custom_character_heap_test
+            ${PC_PORT_DIR}/pc_p2_custom_character_heap_test.cpp
+            ${PC_PORT_DIR}/pc_p2_captains.cpp
+            ${PC_PORT_DIR}/mods/pc_p2_pikmin_models.cpp
+            ${PIKMIN2_DECOMP_DIR}/src/plugProjectKandoU/pcCustomCharacter.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../libs/nectar_assets/src/charpack.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../libs/nectar_assets/src/nhm.cpp
+            $<TARGET_OBJECTS:p2_test_jkr_heap>
+        )
+        target_link_libraries(p2_custom_character_heap_test PRIVATE ${CMAKE_DL_LIBS})
+
+        # Touch layer lists vs section heaps (issue #238).
         if(PIKMIN_TOUCH)
-            add_library(p2_touch_heap_jkr OBJECT
-                ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRHeap.cpp
-                ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRExpHeap.cpp
-                ${PIKMIN2_DECOMP_DIR}/src/JSystem/JKernel/JKRDisposer.cpp
-                ${PIKMIN2_DECOMP_DIR}/src/JSystem/JSupport/JSUList.cpp
-            )
-            target_compile_options(p2_touch_heap_jkr PRIVATE ${LEGACY_COMPILE_OPTIONS})
-            target_include_directories(p2_touch_heap_jkr PRIVATE ${PC_PORT_DIR})
             pikmin2_add_host_test(p2_touch_heap_test
                 ${PC_PORT_DIR}/touch/pc_touch_heap_test.cpp
                 ${PC_PORT_DIR}/touch/pc_touch.cpp
-                $<TARGET_OBJECTS:p2_touch_heap_jkr>
+                $<TARGET_OBJECTS:p2_test_jkr_heap>
             )
             target_include_directories(p2_touch_heap_test PRIVATE
                 ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
