@@ -18,6 +18,7 @@
 #include "crash_report.h"
 #include "launcher_platform.h"
 #include "nectar_paths/paths.h"
+#include "content_dialog.h"
 #include "release_update.h"
 #include "texture_pack_download.h"
 #include "nectar_assets/charpack.h"
@@ -742,6 +743,31 @@ fs::path pikmin2GameDirectory(const fs::path& installDirectory) { return install
 // fichero de usuario para que el launcher lo encuentre al abrirse desde otro
 // sitio y para que Pikmin 1 use su Louie (pc_pikmin2_dir_file, misma ruta).
 fs::path pikmin2DirFile() { return nectar::paths::configFile("pikmin2_dir"); }
+
+// Botón Content en escritorio: los diálogos nativos van por runDialog (la
+// ventana sigue dibujándose) y lo exportado, a la carpeta que se elija.
+void runDesktopContent(pikmin::launcher::HubWindow& home, bool pikmin2, const fs::path& gameDir)
+{
+    using namespace pikmin::launcher;
+    ContentIo io;
+    io.pickImport = [&home](bool p2) {
+        const std::string patterns = p2 ? "*.nectarchar" : "*.nectarpack *.zip *.nectarchar";
+        return fs::u8path(home.runDialog([&] {
+            return platform::askForFile(std::string("Import into ") + (p2 ? "Pikmin 2" : "Pikmin"),
+                                        p2 ? "Character" : "Map pack or character", patterns).u8string();
+        }, "file picker"));
+    };
+    io.exportEntry = [&home](const ContentEntry& entry, std::string& where, std::string& error) {
+        const fs::path folder = fs::u8path(home.runDialog([&] {
+            return platform::askForInstallDirectory("Folder to export \"" + entry.name + "\" to").u8string();
+        }, "folder picker"));
+        if (folder.empty()) return false;
+        const fs::path file = folder / contentExportName(entry);
+        where               = file.u8string();
+        return exportContent(entry, file, error);
+    };
+    runContentManager(home, pikmin2, gameDir, io);
+}
 
 fs::path rememberedPikmin2Directory() { return nectar::paths::readStoredPath(pikmin2DirFile()); }
 
@@ -1536,11 +1562,15 @@ int main(int argc, char** argv)
                     break;
                 }
             }
-            for (const fs::path& dir : { pikmin1Directory, platform::executablePath().parent_path() }) {
-                if (!dir.empty() && fs::is_regular_file(dir / kModelMakerExecutable)) {
-                    hubState.modelMaker = (dir / kModelMakerExecutable).string();
-                    break;
-                }
+        }
+        // Creador de modelos: uno para los dos juegos (en una instalación o
+        // junto al launcher); el botón sale con cualquiera de los dos instalado.
+        for (const fs::path& dir : { pikmin1Available ? pikmin1Directory : fs::path(),
+                                     hubState.games[1].installed ? fs::path(hubState.games[1].directory) : fs::path(),
+                                     platform::executablePath().parent_path() }) {
+            if (!dir.empty() && fs::is_regular_file(dir / kModelMakerExecutable)) {
+                hubState.modelMaker = (dir / kModelMakerExecutable).string();
+                break;
             }
         }
         auto window = std::make_unique<pikmin::launcher::HubWindow>();
@@ -1586,30 +1616,11 @@ int main(int argc, char** argv)
                         continue;
                     }
                     if (choice.action == pikmin::launcher::HubAction::InstallCharacter) {
-                        // Un personaje del creador de modelos: a Load/Characters de
-                        // Pikmin 1; sale en el selector de capitán.
-                        // The picker and the native result message run off the
-                        // render thread so the window keeps drawing.
-                        const fs::path pack = fs::u8path(home->runDialog([] {
-                            return platform::askForFile("Install a character", "Character", "*.nectarchar").u8string();
-                        }, "file picker"));
-                        if (!pack.empty()) {
-                            nectar::CharacterInfo info;
-                            std::string error;
-                            const bool installed =
-                                nectar::installCharacterPack(hubState.games[0].directory, pack.u8string(), info, error);
-                            home->runDialog([&] {
-                                if (installed)
-                                    platform::showMessage(info.isPikmin() ? "Pikmin model installed" : "Character installed",
-                                                          info.isPikmin()
-                                                              ? "\"" + info.name + "\" is installed. Pick it in Settings > HD Models > Pikmin models, or in the game's Options > Graphics."
-                                                              : "\"" + info.name + "\" is in the captain selector of Pikmin.",
-                                                          false);
-                                else
-                                    platform::showMessage("Could not install the character", error, true);
-                                return std::string();
-                            }, "message");
-                        }
+                        // Botón Content: mapas y campañas (Pikmin 1), capitanes y
+                        // Pikmin del creador de modelos de ese juego. Importar,
+                        // exportar y quitar (content_manager.h).
+                        runDesktopContent(*home, choice.game == pikmin::launcher::HubGame::Pikmin2,
+                                          fs::u8path(hubState.games[choice.game == pikmin::launcher::HubGame::Pikmin2 ? 1 : 0].directory));
                         continue;
                     }
                     if (choice.action == pikmin::launcher::HubAction::CreateShortcut) {
@@ -1617,8 +1628,10 @@ int main(int argc, char** argv)
                         continue;
                     }
                     if (choice.action == pikmin::launcher::HubAction::ModelMaker) {
-                        // Como el editor de mapas: en la carpeta del juego (assets/ y Load/Models).
-                        if (!hubState.modelMaker.empty()) play(hubState.games[0].directory, hubState.modelMaker);
+                        // En la carpeta de un juego instalado (Pikmin 1 si está); el
+                        // creador encuentra el otro por pikmin2_dir / pikmin1_dir.
+                        const bool p1 = hubState.games[0].installed;
+                        if (!hubState.modelMaker.empty()) play(hubState.games[p1 ? 0 : 1].directory, hubState.modelMaker);
                         continue;
                     }
                     if (choice.action == pikmin::launcher::HubAction::TexturePack) {

@@ -74,7 +74,10 @@ using PcGfxHostVector = std::vector<Value, PcGfxHostAllocator<Value>>;
 #include "../timing/pc_render_packet.h"
 #include "pc_tev_shader.h"
 #include "pc_gx_lighting_glsl.h"
+#include "pc_gx_texgen.h"
+#include "pc_mesh_arena.h"
 #include "pc_postprocess.h"
+#include "pc_present_path.h"
 #include "pc_texpack.h"
 #include "../timing/pc_render_phase.h"
 #include "../timing/pc_tick_profiler.h"
@@ -600,6 +603,9 @@ static uint32_t sTexPaletteGen = 0;
 // Generaciones (0-3) cuya coordenada con fuente NRM ya calculó el decodificador
 // de listas de display en la CPU (ver bake_nrm_texgen): el shader la usa tal cual.
 static int sTexBakedMask = 0;
+// Generaciones (0-3) que leen su atributo TEXn sin tocar desde su propia ranura
+// de v.tex, porque otra generación horneada pisó la ranura de ese atributo.
+static int sTexOwnAttrMask = 0;
 // Matrix contents change far less often than they are drawn with, so the batch
 // key hashes a revision number per slot rather than the floats themselves.
 // That removes ~600 of the ~2 KB the key used to walk on every primitive.
@@ -727,6 +733,7 @@ static GLuint sNativeDepthStencil = 0;   // renderbuffer, the fallback
 static GLuint sNativeDepthTexture = 0;   // sampled by post-process passes
 static bool sDepthIsTexture       = false;
 static bool sNativeFramebufferReady = false;
+static PcPresentPath sPresentPath;      // copy the frame to the window, or draw it
 static int sRenderWidth = 640;
 static int sRenderHeight = 480;
 static float sRenderScale = 2.0f / 3.0f;
@@ -1176,6 +1183,12 @@ static size_t sMeshArenaCapacity = size_t(48) << 20;
 static size_t sMeshArenaUsed = 0;
 static bool   sMeshArenaReady = false;
 static GLsync sMeshArenaResetFence = nullptr;
+static PcMeshArenaRecycle sMeshArenaRecycle;
+// Listas cuyos arrays de vertices cambian una y otra vez (J3D deforma en
+// CPU con doble buffer): se reconstruian en cada tick y en los frames
+// intermedios se dibujaban por la ruta de la cache, con otra pose (Louie
+// duplicado en los cinematicos). Tras unos cambios se quedan en la ruta CPU.
+static PcGfxHostMap<const void*, u8> sMeshRebuilds;
 static PcGfxHostVector<Vertex> sMeshBuild;      // the list being built, triangle-expanded
 static PcGfxHostVector<Vertex> sMeshPrimModel;  // model-space copy of the primitive in flight
 static uint32_t sMeshDrawsThisFrame = 0;
@@ -2446,7 +2459,7 @@ static const char* vShaderHead =
     "uniform vec4 uPosPalette[63];\n"
     "uniform vec4 uNrmPalette[63];\n"
     "out float vLitA0;\n"
-    "uniform int uTcMode[8];\n"      // 0=direct uv, 1=position, 2=normal
+    "uniform int uTcMode[8];\n"      // 0=direct uv, 1=position, 2=normal, 18=eye-space position
     "uniform mat4 uTcMtx[8];\n"
     "uniform int uTcProj;\n"        // bit per slot: MTX3x4 texgen (STQ, divide by q)
     // Dual tex: matriz de post-transformación (filas) de las generaciones
@@ -2485,15 +2498,18 @@ static const char* vShaderTail =
     "    if (index == 3) return aTexCoord3;\n"
     "    return aTexCoord3;\n"
     "}\n"
+    PC_GX_TEXGEN_READS_EYE_POS_GLSL
     // nrm is the OBJECT-space normal, not the lit one. GX feeds texgen from the
     // raw vertex attribute, and the texgen matrix the game loads for the
     // environment map already carries the modelview rotation (dgxGraphics
     // useMatrixQuick). Passing the transformed normal rotates it twice and
     // pushes the sphere-map coordinates off the useful range, which is what
     // made the gloss on Olimar, the pellets and the ship disappear.
-    "vec3 genTc(int slot, vec4 viewPos, vec3 nrm, vec2 uvIn, vec2 tc0, vec2 tc1, vec2 tc2, vec2 tc3, int vIdx) {\n"
+    "vec3 genTc(int slot, vec4 viewPos, vec4 eyePos, vec3 nrm, vec2 uvIn, vec2 tc0, vec2 tc1, vec2 tc2, vec2 tc3, int vIdx) {\n"
     "    int mode = uTcMode[slot];\n"
     "    if (mode == 0) return vec3(uvIn, 1.0);\n"
+    "    bool readsEyePos = gxTexgenReadsEyePos(mode, vIdx);\n"
+    "    if (mode == 18) mode = 1;\n"
     // CPU-baked JPA screen coordinates retain Q through interpolation.
     // Q is -view Z for this narrowly identified projection; reconstruct S/T
     // before rasterization and let the fragment shader perform the divide.
@@ -2507,14 +2523,18 @@ static const char* vShaderTail =
     // la normal ya vienen transformadas por la matriz de su hueso, que es la
     // que J3D carga como matriz de textura del reflejo (sTexMtxLoadType 0x2000).
     "    if (vIdx >= 30 && vIdx <= 57) {\n"
-    // Excepto la proyección a pantalla (STQ desde la posición, el cuerpo del
-    // Waterwraith): su matriz no es la del hueso sino la de la cámara, y la
-    // posición ya está en espacio de cámara, así que se aplica tal cual.
+    // Excepto la proyección a pantalla (STQ desde la posición): su matriz no es
+    // la del hueso sino la de la cámara, y la posición ya está en espacio de
+    // cámara, así que se aplica tal cual.
     "        if (uUsePalette == 0 && (mode == 1 || mode == 2)) { if (((uTcProj >> slot) & 1) == 0) r = vec4(src.xyz, 1.0); }\n"
     "#ifdef PC_TEX_PALETTE\n"
     "        else { int b = vIdx - 30; r = vec4(dot(uTexPalette[b], src), dot(uTexPalette[b + 1], src), dot(uTexPalette[b + 2], src), 1.0); }\n"
     "#endif\n"
     "    }\n"
+    // Matriz de posición en vez de textura (el cuerpo del Waterwraith): en la
+    // malla residente el atributo sigue en espacio de hueso, y usarlo tal cual
+    // leía otra parte de la captura de pantalla.
+    "    if (readsEyePos) r = eyePos;\n"
     // Dual tex: normalizar (si toca) y la matriz de post-transformación.
     "    if (slot < 4 && ((uTcPostOn >> slot) & 1) != 0) {\n"
     "        vec3 x = r.xyz;\n"
@@ -2549,10 +2569,10 @@ static const char* vShaderTail =
     "    int ti0 = int(mod(aTexMtxPacked, 128.0) + 0.5) - 1;\n"
     "    int ti1 = int(mod(floor(aTexMtxPacked / 128.0), 128.0) + 0.5) - 1;\n"
     "    int ti2 = int(floor(aTexMtxPacked / 16384.0) + 0.5) - 1;\n"
-    "    vec3 g0 = genTc(0, aPos4, aNormal, aTexCoord0, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), ti0);\n"
-    "    vec3 g1 = genTc(1, aPos4, aNormal, aTexCoord1, g0.xy, vec2(0.0), vec2(0.0), vec2(0.0), ti1);\n"
-    "    vec3 g2 = genTc(2, aPos4, aNormal, aTexCoord2, g0.xy, g1.xy, vec2(0.0), vec2(0.0), ti2);\n"
-    "    vec3 g3 = genTc(3, aPos4, aNormal, aTexCoord3, g0.xy, g1.xy, g2.xy, vec2(0.0), -1);\n"
+    "    vec3 g0 = genTc(0, aPos4, worldPos, aNormal, aTexCoord0, vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), ti0);\n"
+    "    vec3 g1 = genTc(1, aPos4, worldPos, aNormal, aTexCoord1, g0.xy, vec2(0.0), vec2(0.0), vec2(0.0), ti1);\n"
+    "    vec3 g2 = genTc(2, aPos4, worldPos, aNormal, aTexCoord2, g0.xy, g1.xy, vec2(0.0), vec2(0.0), ti2);\n"
+    "    vec3 g3 = genTc(3, aPos4, worldPos, aNormal, aTexCoord3, g0.xy, g1.xy, g2.xy, vec2(0.0), -1);\n"
     "    vec2 tc0 = g0.xy, tc1 = g1.xy, tc2 = g2.xy, tc3 = g3.xy;\n"
     "    vTcQ = vec4(g0.z, g1.z, g2.z, g3.z);\n"
     "    vTexCoord0 = tc0;\n"
@@ -3438,6 +3458,13 @@ void pc_gfx_init(void) {
     printf("[PC Port] GPU: %s -- %s\n",
            glVendor ? reinterpret_cast<const char*>(glVendor) : "unknown",
            glRenderer ? reinterpret_cast<const char*>(glRenderer) : "unknown");
+    // The window is still the bound framebuffer here. The port asks for no
+    // antialiasing, so samples mean that the graphics driver forces it.
+    GLint windowSamples = 0;
+    glGetIntegerv(GL_SAMPLES, &windowSamples);
+    sPresentPath.draw = windowSamples > 1;
+    printf("[PC Port] Window framebuffer: %d samples%s\n", int(windowSamples),
+           windowSamples > 1 ? " (antialiasing forced by the graphics driver)" : "");
     if (glRenderer) {
         const char* renderer = reinterpret_cast<const char*>(glRenderer);
         const bool integrated = std::strstr(renderer, "Intel") || std::strstr(renderer, "llvmpipe")
@@ -3753,6 +3780,8 @@ static void perf_gpu_scene_begin() {
     sPerfGpuSceneActive = true;
 #endif
 }
+
+unsigned pc_gfx_frame_serial(void) { return (unsigned)sFrameSerial; }
 
 void pc_gfx_begin_frame(void) {
     sUi43 = false;
@@ -5153,6 +5182,44 @@ void pc_gfx_end_swap_framebuffer(unsigned int bound) {
     if (glBindFramebuffer_ptr) glBindFramebuffer_ptr(GL_FRAMEBUFFER, GLuint(bound));
 }
 
+// Empties GL's error flags and returns the first one. Bounded: without a usable
+// context the error never clears.
+static unsigned take_gl_error() {
+    const GLenum first = glGetError();
+    for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) { }
+    return unsigned(first);
+}
+
+// The finished frame drawn over the window, where the copy is refused. Leaves
+// the window bound and puts the game's pipeline state back, because the next
+// frame does not restate all of it.
+static void present_as_quad(GLuint texture, GLint x, GLint y, GLint w, GLint h) {
+    if (!ensure_overlay_program()) return;
+    const PcGfxPipelineState pipeline = pc_gfx_get_pipeline_state();
+    GLint viewport[4] = { 0, 0, 0, 0 };
+    GLboolean colourMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glGetBooleanv(GL_COLOR_WRITEMASK, colourMask);
+
+    pc_gfx_overlay_begin();
+    pc_gfx_set_blend_mode(GX_BM_NONE, GX_BL_ONE, GX_BL_ZERO, GX_LO_COPY);
+    // The scene texture repeats. Unclamped, the outer pixels would mix with the
+    // opposite edge of the picture, which the copy never does.
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    // Sprites start at the top row and render targets at the bottom one, so a
+    // negative height keeps the picture upright.
+    pc_gfx_overlay_sprite(texture, float(x), float(sDrawableHeight - y), float(w), -float(h),
+                          1.0f, 1.0f, 1.0f, 1.0f, 0.0f);
+    pc_gfx_overlay_end();
+
+    pc_gfx_set_pipeline_state(pipeline);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    glColorMask(colourMask[0], colourMask[1], colourMask[2], colourMask[3]);
+    glBindFramebuffer_ptr(GL_FRAMEBUFFER, 0);
+}
+
 void pc_gfx_present(void) {
     // El post-proceso crea shaders con std::string: que no tire del heap JKR
     // actual (la Piklopedia lo deja sin memoria libre -> Memory Alloc Error).
@@ -5352,8 +5419,22 @@ void pc_gfx_present(void) {
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    glBlitFramebuffer_ptr(0, 0, sRenderWidth, sRenderHeight, outX, outY, outX + outWidth, outY + outHeight,
-                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    gl_error_checkpoint("frame before present");
+    const unsigned refused = pc_present_frame(
+        sPresentPath, sRenderWidth, sRenderHeight, outWidth, outHeight,
+        [&] {
+            glBlitFramebuffer_ptr(0, 0, sRenderWidth, sRenderHeight, outX, outY, outX + outWidth, outY + outHeight,
+                                  GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        },
+        [&] {
+            present_as_quad(sourceFramebuffer == sNativeFramebuffer ? sNativeColorTexture : sPostColorTexture,
+                            outX, outY, outWidth, outHeight);
+        },
+        take_gl_error);
+    if (refused != 0) {
+        printf("[PC Port] The window refused the frame copy (GL error 0x%04x, %dx%d to %dx%d). Drawing it instead.\n",
+               refused, sRenderWidth, sRenderHeight, int(outWidth), int(outHeight));
+    }
     dim_window_letterbox(outX, outY, outWidth, outHeight);
 #ifdef GL_TIME_ELAPSED
     if (gpuQuery) {
@@ -6604,18 +6685,6 @@ void pc_gfx_set_tev_swap_mode_table(GXTevSwapSel table, GXTevColorChan red, GXTe
 }
 
 // ── Texture Decoding & Binding ──
-// Texture filtering.
-//
-// Every texture was uploaded with a single level and GL_LINEAR, and the mipmap
-// flag the game passes -- it sets it whenever a texture carries LOD levels of
-// its own -- was discarded. Without a mip chain a receding surface samples one
-// texel per pixel from a texture far denser than the screen, which is not
-// blurring but aliasing: the ground sparkles as the camera moves.
-//
-// Anisotropic filtering is meaningless on its own here for the same reason. It
-// chooses among mip levels along the direction of anisotropy, and there were
-// none to choose from.
-static void apply_texture_filtering(bool gameRequestedMipmaps);
 
 // Replaces whatever this key was costing. An upload into an existing texture
 // swaps the old figure rather than adding to it.
@@ -6682,100 +6751,7 @@ void pc_gfx_get_texture_stats(size_t* live, size_t* liveBytes, size_t* peakBytes
     if (released) *released = sTexturesReleased;
 }
 
-// Every texture already uploaded keeps the filter state it was given, so
-// changing this from the menu did nothing to the scene in front of you -- the
-// stage's textures were uploaded long before. Re-applying to the whole cache is
-// what makes the setting answer immediately, which is also the only way anyone
-// can judge it: nobody restarts the game twice to compare a filter.
-void pc_gfx_set_anisotropy(int samples)
-{
-    if (samples == sAnisotropyRequested) return;
-    sAnisotropyRequested = samples;
-    if (!glActiveTexture_ptr) return;
-
-    pc_gfx_flush_batch();  // about to rebind texture unit 0 under the batch
-    glActiveTexture_ptr(GL_TEXTURE0);
-    int touched = 0;
-    for (const auto& entry : sTextureCache) {
-        glBindTexture(GL_TEXTURE_2D, entry.second);
-        // Level zero is still there, so the chain can be rebuilt in place
-        // without re-decoding anything.
-        apply_texture_filtering(false);
-        touched++;
-    }
-    glBindTexture(GL_TEXTURE_2D, 0);
-    sBoundTextures[0] = 0;
-    printf("[PC Port] Texture filtering changed to %dx, %d textures updated\n",
-           sAnisotropyRequested, touched);
-    fflush(stdout);
-}
-
-// Applies the filter state to whatever is bound. Mipmapping is honoured per
-// texture rather than forced: a texture with no LOD levels of its own is one
-// the game means to sample flat, and the HUD is full of them.
-static void apply_texture_filtering(bool gameRequestedMipmaps)
-{
-    // The game asks for mipmaps only where a material carries LOD levels of its
-    // own, which turns out to be almost nowhere -- so honouring the flag alone
-    // produced a setting with nothing to act on.
-    //
-    // Turning the setting up therefore builds the chain regardless. That is
-    // what a player means by raising texture filtering, and it is safe for the
-    // interface: a mip chain only changes a surface under minification, and the
-    // HUD is drawn at its own size, where level zero is chosen anyway.
-    const bool wantsMipmaps = gameRequestedMipmaps || sAnisotropyRequested > 1;
-
-    const auto externalIt = sExternalMipChain.find(sBoundTextures[0]);
-    const bool isExternal = externalIt != sExternalMipChain.end();
-    const bool externalChain = isExternal && externalIt->second;
-
-    // Las HD del pack suben su propia cadena de mips: generarla aquí daría
-    // GL_INVALID_OPERATION sobre un bloque comprimido y arruinaría la textura.
-    if (wantsMipmaps && !isExternal && glGenerateMipmap_ptr) {
-        glGenerateMipmap_ptr(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        // Once, the first time a texture actually carries LOD levels. Without
-        // this line in the log the setting has nothing to act on, and that is
-        // not visible any other way.
-        static bool toldMipmapped = false;
-        if (!toldMipmapped) {
-            toldMipmapped = true;
-            printf("[PC Port] First mipmapped texture built\n");
-            fflush(stdout);
-        }
-    } else if (wantsMipmaps && externalChain) {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        static bool toldHdMipmapped = false;
-        if (!toldHdMipmapped) {
-            toldHdMipmapped = true;
-            printf("[PC Port] First texture pack mip chain used\n");
-            fflush(stdout);
-        }
-    } else {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    if (sAnisotropySupported) {
-        // Asking for more than the driver offers is an error, not a request.
-        float level = float(sAnisotropyRequested);
-        if (level < 1.0f) level = 1.0f;
-        if (level > sAnisotropyMax) level = sAnisotropyMax;
-        // Only where there is a mip chain to choose among. Elsewhere it costs
-        // samples and changes nothing.
-        const bool chainForSampling = !isExternal || externalChain;
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT,
-                        wantsMipmaps && chainForSampling ? level : 1.0f);
-    }
-
-    if (!sFilteringReported) {
-        sFilteringReported = true;
-        printf("[PC Port] Texture filtering: anisotropy %s (max %.0fx), mipmaps %s\n",
-               sAnisotropySupported ? "available" : "unavailable", sAnisotropyMax,
-               glGenerateMipmap_ptr ? "available" : "unavailable");
-        fflush(stdout);
-    }
-}
+#include "pc_gfx_texture_filter.inc"
 
 void pc_gfx_init_tex_obj_rgba(GXTexObj* obj, void* rgba, u16 width, u16 height, GXTexWrapMode wrapS, GXTexWrapMode wrapT) {
     if (!obj || !rgba || width == 0 || height == 0) return;
@@ -6947,7 +6923,7 @@ static bool upload_regular_texture(GXTexObj* obj, PcTextureSource& sourceRecord)
             && pc_texpack_try_upload(texPackName, texId, &glLevels, &gpuBytes)) {
             sExternalMipChain[texId] = glLevels > 1;
             note_texture_bytes(key, gpuBytes ? gpuBytes : size_t(width) * height * 4);
-            apply_texture_filtering(mipmap != GX_FALSE);
+            apply_texture_filtering(texId, mipmap != GX_FALSE);
             ++sPerfTextureUploads;
             sTextureSignatures[key] = signature;
             return true;
@@ -7123,7 +7099,7 @@ static bool upload_regular_texture(GXTexObj* obj, PcTextureSource& sourceRecord)
     note_texture_bytes(key, size_t(width) * size_t(height) * 4);
     // After the upload: the mip chain is built from the data, so it cannot be
     // asked for before there is any.
-    apply_texture_filtering(mipmap != GX_FALSE);
+    apply_texture_filtering(texId, mipmap != GX_FALSE);
     ++sPerfTextureUploads;
     sTextureSignatures[key] = signature;
     return true;
@@ -7260,7 +7236,7 @@ static bool upload_ci_texture(GXTexObj* obj, PcTextureSource& ci) {
             sExternalMipChain[texId] = glLevels > 1;
             note_texture_bytes(key, gpuBytes ? gpuBytes
                                              : size_t(ci.width) * size_t(ci.height) * 4);
-            apply_texture_filtering(false);
+            apply_texture_filtering(texId, false);
             ++sPerfTextureUploads;
             return true;
         }
@@ -7269,7 +7245,7 @@ static bool upload_ci_texture(GXTexObj* obj, PcTextureSource& ci) {
     note_texture_bytes(key, size_t(ci.width) * size_t(ci.height) * 4);
     // Palettised textures carry no LOD levels through this path, so they are
     // filtered flat -- but they still take the wrap and magnification state.
-    apply_texture_filtering(false);
+    apply_texture_filtering(texId, false);
     ++sPerfTextureUploads;
     return true;
 }
@@ -7613,6 +7589,7 @@ static void bp_resolve_textures();
 void pc_gfx_begin(GXPrimitive type, GXVtxFmt vtxfmt, u16 nverts) {
     sNativeWrittenThisFrame = true;
     sTexBakedMask = 0;
+    sTexOwnAttrMask = 0;
     if (sInPrimitive) {
         pc_gfx_end();
     }
@@ -8733,6 +8710,7 @@ static uint64_t compute_batch_state_key_full() {
     }
     h = hash_bytes(h, &sPostMtxGen, sizeof(sPostMtxGen));
     h = hash_bytes(h, &sTexBakedMask, sizeof(sTexBakedMask));
+    h = hash_bytes(h, &sTexOwnAttrMask, sizeof(sTexOwnAttrMask));
     h = hash_bytes(h, &sTexPaletteGen, sizeof(sTexPaletteGen));
     h = hash_bytes(h, sActiveGLTextures, sizeof(sActiveGLTextures));
     h = hash_bytes(h, sHasActiveTextures, sizeof(sHasActiveTextures));
@@ -9414,6 +9392,9 @@ static void upload_matrix_palette(int slots) {
 // and the resident-mesh path, which has no vertex stream to hand over.
 // stateT0 is the clock at entry when profiling, so gl:program can be split out.
 static void apply_draw_state(bool profilingSubmit, double stateT0) {
+    // Names an error that came before this draw. The first uniform write below
+    // would take the blame for it.
+    gl_error_checkpoint("work since the last draw");
     // Pick the program for this material first: every uniform below is written
     // through sLoc, which describes whichever program is now bound.
     use_program_for_current_state();
@@ -9932,7 +9913,7 @@ static void apply_draw_state(bool profilingSubmit, double stateT0) {
             tcProj |= 1 << slot;
         if (slot < 8 && sTexCoordGen[slot].active) {
             GXTexGenSrc src = static_cast<GXTexGenSrc>(sTexCoordGen[slot].src);
-            if (src == GX_TG_POS) mode = 1;
+            if (src == GX_TG_POS) mode = pc_gx_pos_texgen_mode(sTexCoordGen[slot].mtxIdx);
             else if (src == GX_TG_NRM) mode = 2;
             else if (src >= GX_TG_TEX0 && src <= GX_TG_TEX7)
                 mode = 3 + int(src - GX_TG_TEX0);
@@ -9947,6 +9928,8 @@ static void apply_draw_state(bool profilingSubmit, double stateT0) {
                 mode = (type >= 2 && type <= 9) ? 11 + int(src - GX_TG_TEXCOORD0) : 3;
             }
         }
+        if (slot < 4 && (sTexOwnAttrMask & (1 << slot)))
+            mode = 3 + slot;
         if (slot < 4 && (sTexBakedMask & (1 << slot)))
             mode = sTexCoordGen[slot].src == GX_TG_POS ? 15 : 0;
         if (sLoc.tcMode[slot] >= 0) glUniform1i_ptr(sLoc.tcMode[slot], mode);
@@ -11283,7 +11266,11 @@ static void mesh_arena_reset() {
 }
 
 void pc_gfx_invalidate_resident_meshes(void) {
-    if (!sResidentMeshes.empty()) mesh_arena_reset();
+    // The addresses come back with other models: forget the meshes and the
+    // rebuild counts now. The space itself waits for the next frame.
+    sResidentMeshes.clear();
+    sMeshRebuilds.clear();
+    sMeshArenaRecycle.request(sFrameSerial);
 }
 
 void pc_gfx_invalidate_cpu_range(const void* addr, size_t bytes) {
@@ -11367,6 +11354,7 @@ static void draw_resident_mesh(ResidentMesh& mesh) {
 void pc_gfx_call_display_list(const void* list, u32 nbytes) {
     sNativeWrittenThisFrame = true;
     sTexBakedMask = 0;
+    sTexOwnAttrMask = 0;
     if (sInPrimitive) pc_gfx_end(); // an immediate primitive left open without GXEnd
     // Two clock reads per display list (~1000 a frame): cheap enough, and it
     // is the one cost of renderall that nothing else was attributing.
@@ -11400,11 +11388,7 @@ static void pc_gfx_call_display_list_impl(const void* list, u32 nbytes) {
     }
 
     // Resident mesh already built for this list and these inputs: draw it.
-    // Listas cuyos arrays de vertices cambian una y otra vez (J3D deforma en
-    // CPU con doble buffer): se reconstruian en cada tick y en los frames
-    // intermedios se dibujaban por la ruta de la cache, con otra pose (Louie
-    // duplicado en los cinematicos). Tras unos cambios se quedan en la ruta CPU.
-    static PcGfxHostMap<const void*, u8> sMeshRebuilds;
+    if (sMeshArenaRecycle.take(sFrameSerial)) mesh_arena_reset();
     bool cacheCandidate = mesh_cache_enabled();
     if (cacheCandidate) {
         auto rebuilt = sMeshRebuilds.find(list);
@@ -11843,6 +11827,9 @@ static void pc_gfx_call_display_list_impl(const void* list, u32 nbytes) {
                 // this normalized pair before perspective interpolation. Other
                 // POS texgens remain in the shader because their Q need not
                 // have that property.
+                float rawTex[4][2];
+                memcpy(rawTex, v.tex, sizeof(rawTex));
+                int bakedHere = 0;
                 for (int slot = 0; slot < 4; ++slot) {
                     const TexCoordGen& tg = sTexCoordGen[slot];
                     if (!tg.active || tg.src != GX_TG_POS || tg.type != GX_TG_MTX2X4
@@ -11862,6 +11849,7 @@ static void pc_gfx_call_display_list_impl(const void* list, u32 nbytes) {
                     v.tex[slot][0] = r[0] / q;
                     v.tex[slot][1] = r[1] / q;
                     sTexBakedMask |= 1 << slot;
+                    bakedHere |= 1 << slot;
                 }
                 // Reflejos (fuente NRM): en la consola la generación recibe la
                 // normal original y la multiplica una vez por su matriz de
@@ -11892,6 +11880,28 @@ static void pc_gfx_call_display_list_impl(const void* list, u32 nbytes) {
                     v.tex[slot][0] = out[0];
                     v.tex[slot][1] = out[1];
                     sTexBakedMask |= 1 << slot;
+                    bakedHere |= 1 << slot;
+                }
+                // A baked result lands in v.tex[slot], which is also where the
+                // vertex keeps its TEXn attribute, and other generations may
+                // still read that attribute. JPA's indirect water ripple bakes
+                // its screen projection into slot 0 while its distortion map
+                // and ring mask read TEX0: both then sampled one point, so the
+                // mask's alpha covered the whole quad and the copied scene
+                // showed as a grey square around anything wading. Each such
+                // generation gets its untouched attribute in its own slot.
+                if (bakedHere) {
+                    for (int slot = 0; slot < 4; ++slot) {
+                        const TexCoordGen& tg = sTexCoordGen[slot];
+                        if (!tg.active || (bakedHere & (1 << slot)) || tg.type >= GX_TG_BUMP0) continue;
+                        int attr = -1;
+                        if (tg.src >= GX_TG_TEX0 && tg.src <= GX_TG_TEX3) attr = int(tg.src - GX_TG_TEX0);
+                        else if (tg.src >= GX_TG_TEXCOORD0 && tg.src <= GX_TG_TEXCOORD6) attr = 0; // reads TEX0, see texgen modes
+                        if (attr < 0) continue;
+                        v.tex[slot][0] = rawTex[attr][0];
+                        v.tex[slot][1] = rawTex[attr][1];
+                        sTexOwnAttrMask |= 1 << slot;
+                    }
                 }
                 float nx, ny, nz;
                 transform_normal(matrixId, v.nx, v.ny, v.nz, nx, ny, nz);

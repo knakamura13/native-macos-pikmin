@@ -21,6 +21,7 @@
 #include "pc_photo_mode.h"
 #include "pc_record.h"
 #include "pc_coop.h"
+#include "pc_squad_enter.h"
 #include "mods/pc_mission.h"
 #include "randomizer/pc_randomizer_catalog.h"
 #include "mods/pc_vs_arena.h"
@@ -563,7 +564,13 @@ void GameCoreSection::enterFreePikmins()
 			int state = piki->getState();
 			if (state != PIKISTATE_Dead && state != PIKISTATE_Drown && state == PIKISTATE_Normal) {
 				for (int i = 0; i < 3; i++) {
+#if defined(PIKI_PC_PORT)
+					// EnterMode reads the Pikmin's own captain, not player 1.
+					// A missing onion is a skip, not ActEnter on a null goal.
+					Navi* navi = pc_enter_goal_captain(piki->mNavi, naviMgr->getNavi());
+#else
 					Navi* navi     = naviMgr->getNavi();
+#endif
 					GoalItem* goal = itemMgr->getContainer(i);
 					if (goal
 					    && qdist2(goal->mSRT.t.x, goal->mSRT.t.z, piki->mSRT.t.x, piki->mSRT.t.z)
@@ -572,7 +579,14 @@ void GameCoreSection::enterFreePikmins()
 							piki->mFSM->transit(piki, PIKISTATE_Normal);
 						}
 						piki->mFSM->transit(piki, PIKISTATE_Normal);
+#if defined(PIKI_PC_PORT)
+						GoalItem* dest = itemMgr->getContainer(piki->mColor);
+						if (!navi || !dest) break;
+						if (!piki->mNavi) piki->mNavi = navi;
+						navi->mGoalItem = dest;
+#else
 						navi->mGoalItem = itemMgr->getContainer(piki->mColor);
+#endif
 						piki->changeMode(PikiMode::EnterMode, nullptr);
 						goalSafe++;
 						break;
@@ -586,7 +600,14 @@ void GameCoreSection::enterFreePikmins()
 								piki->mFSM->transit(piki, PIKISTATE_Normal);
 							}
 							piki->mFSM->transit(piki, PIKISTATE_Normal);
+#if defined(PIKI_PC_PORT)
+							GoalItem* dest = itemMgr->getContainer(piki->mColor);
+							if (!navi || !dest) break;
+							if (!piki->mNavi) piki->mNavi = navi;
+							navi->mGoalItem = dest;
+#else
 							navi->mGoalItem = itemMgr->getContainer(piki->mColor);
+#endif
 							piki->changeMode(PikiMode::EnterMode, nullptr);
 							ufoSafe++;
 							break;
@@ -1088,11 +1109,20 @@ static void pcVsChoosePieces()
 	}
 }
 
+/// Carga un enemigo y el que suelta (la roca del Escarabajo cañón), como
+/// GenObjectTeki::updateUseList: sin cargar, nace sin IA y el juego se cierra.
+static void pcVsPreloadTeki(int type)
+{
+	tekiMgr->mUsingType[type] = true;
+	const int spawned = tekiMgr->mTekiParams[type]->getI(TPI_SpawnType);
+	if (spawned >= TEKI_START && spawned < TEKI_TypeCount) tekiMgr->mUsingType[spawned] = true;
+}
+
 static void pcVsPreloadReaction(const PcVsReaction& reaction)
 {
 	if (reaction.kind == PC_VS_REACT_PELLET && reaction.pelletId) pelletMgr->addUseList(reaction.pelletId);
 	if (reaction.kind != PC_VS_REACT_ENEMY) return;
-	if (reaction.teki >= 0) tekiMgr->mUsingType[reaction.teki] = true;
+	if (reaction.teki >= 0) pcVsPreloadTeki(reaction.teki);
 	if (reaction.boss >= 0) {
 		GenObjectBoss gen;
 		gen.mBossID = reaction.boss;
@@ -1134,6 +1164,8 @@ static Creature* pcVsSpawnEnemy(MapMgr* map, int tekiType, int bossType, f32 x, 
 	pers.mNestPosition  = pos;
 	pers.mFaceDirection = face;
 	pers.setF(TekiPersonality::FLT_TerritoryRange, 250.0f);
+	// Como en el disco: con 0, el nido de Honeywisp nunca suelta el suyo.
+	if (tekiType == TEKI_Mizigen) pers.setI(TekiPersonality::INT_Parameter0, -2);
 	teki->mPersonality->input(pers);
 	teki->reset();
 	teki->startAI(0);
@@ -1515,7 +1547,10 @@ static void pcFinishObject(Creature* c)
 
 // Mapas propios con generadores del juego: su caché (la que la historia guarda
 // al acabar el día) va al guardado de la misión, en el hueco de Impact Site
-// (el StageInfo de la arena). La de la historia se aparta y se devuelve.
+// (la caché solo tiene huecos para las zonas de la historia, y el StageInfo de
+// la arena es el del modo desafío). La de la historia se aparta y se devuelve.
+static const u32 kPcArenaCacheStage = STAGE_Practice;
+
 static std::vector<u8> pcGenCacheSnapshot()
 {
 	std::vector<u8> buf(GENCACHE_HEAP_SIZE + 4096);
@@ -1564,7 +1599,7 @@ static void pcMissionSaveGenCache()
 	if (!any) return;
 	const std::vector<u8> keep = pcGenCacheSnapshot();
 	generatorCache->initGame();
-	generatorCache->beginSave(flowCont.mCurrentStage->mStageIndex);
+	generatorCache->beginSave(kPcArenaCacheStage);
 	FOREACH_NODE_REUSE(Generator, generatorList->mGenListHead->mChild, gen)
 	{
 		if (gen->mCarryOverFlags & GENCARRY_SaveGenerator) generatorCache->saveGenerator(gen);
@@ -1681,13 +1716,20 @@ static void pcCustomSpawnEntities(MapMgr* map)
 		if (o.kind >= PC_VS_OBJ_GATE_SOFT) {
 			const int type = o.kind == PC_VS_OBJ_GATE_SOFT ? OBJTYPE_SluiceSoft : o.kind == PC_VS_OBJ_GATE_HARD ? OBJTYPE_SluiceHard : OBJTYPE_SluiceBomb;
 			if (BuildingItem* gate = static_cast<BuildingItem*>(itemMgr->birth(type))) {
-				gate->mNumStages = o.kind == PC_VS_OBJ_GATE_BOMB ? 2 : 3;
+				// Tres etapas, como todas las del juego: con menos no se hunde del todo.
+				gate->mNumStages = 3;
 				gate->init(pos);
+				gate->mMaxHealth     = o.life; // startAI la llena; sin ella cae al primer golpe
 				gate->mFaceDirection = o.face;
 				gate->mSRT.r.set(0.0f, o.face, 0.0f);
 				gate->startAI(0);
 				if (gate->mWayPoint) gate->mWayPoint->setFlag(false);
 				pcLoadObjectState(gate, i); // golpes de otro día
+				if (gate->mMaxHealth <= 0.0f && !gate->isCompleted()) {
+					// Partida de una versión en la que las puertas no tenían vida.
+					gate->mNumStages = 3;
+					gate->mHealth = gate->mMaxHealth = o.life;
+				}
 				pcVsWatch(gate, o.reaction, VS_TRIGGER_Building);
 				sCustomObjects.push_back({ i, gate });
 			}
@@ -1804,8 +1846,9 @@ static void pcVsSetupBases(MapMgr* map)
 		pc_vs_arena_gate(player, pos, face);
 		pos.y = map->getMinY(pos.x, pos.z, true);
 		if (BuildingItem* gate = static_cast<BuildingItem*>(itemMgr->birth(OBJTYPE_SluiceBomb))) {
-			gate->mNumStages = 2;
+			gate->mNumStages = 3;
 			gate->init(pos);
+			gate->mMaxHealth     = nectar::gateLife(nectar::MAPOBJ_GateBomb);
 			gate->mFaceDirection = face;
 			gate->mSRT.r.set(0.0f, face, 0.0f);
 			gate->startAI(0);
@@ -2186,6 +2229,7 @@ void GameCoreSection::initStage()
 
 	PRINT("--------------- GeneratorCache : preload start\n");
 	memStat->start("genCache");
+	u32 cacheStage = flowCont.mCurrentStage->mStageIndex;
 #if defined(PIKI_PC_PORT)
 	// Arena (VS y mapas propios): nada de la caché de la historia; en misiones,
 	// la suya de los días anteriores. La de la historia vuelve tras cargar.
@@ -2194,10 +2238,11 @@ void GameCoreSection::initStage()
 	if (pcArena) {
 		pcStoryGenCache = pcGenCacheSnapshot();
 		generatorCache->initGame();
+		cacheStage = kPcArenaCacheStage;
 		if (pc_mission_active() && !pc_mission_gen_cache().empty()) pcGenCacheRestore(pcUnhex(pc_mission_gen_cache()));
 	}
 #endif
-	const bool hasAuthoritativeStageCache = generatorCache->preload(flowCont.mCurrentStage->mStageIndex);
+	const bool hasAuthoritativeStageCache = generatorCache->preload(cacheStage);
 	memStat->end("genCache");
 	PRINT("--------------- GeneratorCache : preload done\n");
 
@@ -2431,7 +2476,7 @@ void GameCoreSection::initStage()
 		PcVsEnemySpot enemies[PC_VS_MAX_ENEMIES];
 		const int ne = pc_vs_arena_enemy_spots(enemies, PC_VS_MAX_ENEMIES);
 		for (int i = 0; i < ne; i++) {
-			if (enemies[i].teki >= 0) tekiMgr->mUsingType[enemies[i].teki] = true;
+			if (enemies[i].teki >= 0) pcVsPreloadTeki(enemies[i].teki);
 			if (enemies[i].boss >= 0) {
 				GenObjectBoss gen;
 				gen.mBossID = enemies[i].boss;
@@ -2499,7 +2544,7 @@ void GameCoreSection::initStage()
 	generatorList->createRamGenerators();
 
 	memStat->start("genCache");
-	generatorCache->load(flowCont.mCurrentStage->mStageIndex);
+	generatorCache->load(cacheStage);
 	memStat->end("genCache");
 #if defined(PIKI_PC_PORT)
 	if (pcArena) pcGenCacheRestore(pcStoryGenCache);
@@ -3886,7 +3931,7 @@ void GameCoreSection::updateDynamicSplit(f32 dt)
 	Camera* own[2] = { mNavi->mNaviCamera, mGameCamera2 };
 	// Netplay: each peer shows its own captain, so the merged camera is off;
 	// both captains' cameras are still simulated.
-	if (pc_netplay_present_two_pass_active() || !pc_settings_get_coop_merge_camera()) {
+	if (pc_netplay_present_single_view() || !pc_settings_get_coop_merge_camera()) {
 		// Pantalla partida fija: J1 izquierda/arriba, cámaras propias.
 		mSplitBlend = 1.0f;
 		mP1Side     = 0;
@@ -3998,9 +4043,9 @@ void GameCoreSection::setActiveView(int view)
 
 Camera* GameCoreSection::getViewCamera(int view)
 {
-	// Netplay presentation pass: the merged views are never built (see
+	// Netplay session: the merged views are never built (see
 	// updateDynamicSplit), so present the captain's own camera.
-	if (!pc_settings_get_coop_merge_camera() || !pc_netplay_present_sim_side()) {
+	if (!pc_settings_get_coop_merge_camera() || pc_netplay_present_single_view()) {
 		return view == 1 ? mGameCamera2 : mNavi->mNaviCamera;
 	}
 	return &mViewCam[view == 1 ? 1 : 0];
@@ -4009,12 +4054,12 @@ Camera* GameCoreSection::getViewCamera(int view)
 void GameCoreSection::drawGameInfoHud(Graphics& gfx)
 {
 	// Netplay: no HUD work in the sim pass (the widgets animate per draw, so
-	// drawing there would make it depend on the followed captain); the
+	// drawing there would make it depend on the followed captain); a session's
 	// presentation pass draws only the local captain's HUD, full screen.
 	if (pc_netplay_present_sim_pass()) {
 		return;
 	}
-	if (pc_netplay_present_two_pass_active() && isSplitScreen() && !gameflow.mMoviePlayer->mIsActive) {
+	if (pc_netplay_present_single_view() && isSplitScreen() && !gameflow.mMoviePlayer->mIsActive) {
 		const int local        = pc_netplay_present_local_player();
 		zen::DrawGameInfo* hud = (local == 1 && mDrawGameInfo2) ? mDrawGameInfo2 : mDrawGameInfo;
 		hud->draw(gfx);
@@ -4062,7 +4107,7 @@ void GameCoreSection::drawContainerWindows(Graphics& gfx)
 	if (pc_netplay_present_sim_pass()) {
 		return;
 	}
-	if (pc_netplay_present_two_pass_active() && isSplitScreen() && !gameflow.mMoviePlayer->mIsActive) {
+	if (pc_netplay_present_single_view() && isSplitScreen() && !gameflow.mMoviePlayer->mIsActive) {
 		const int local         = pc_netplay_present_local_player();
 		zen::DrawContainer* win = (local == 1 && containerWindow2) ? containerWindow2 : containerWindow;
 		win->draw(gfx);
@@ -4171,7 +4216,13 @@ void GameCoreSection::beginView(Graphics& gfx, int view, f32 farClip)
 		gfx.mActiveLightMask = 0;
 		gfx.mLight.initCore("");
 		gfx.resetCacheBuffer();
-		gfx.resetMatrixBuffer();
+		// The presentation pass poses shapes in its own pool, sized for one
+		// view; the sim pool keeps the poses the simulation reads.
+		if (pc_netplay_present_sim_side()) {
+			gfx.resetMatrixBuffer();
+		} else {
+			gfx.resetPresentBuffer();
+		}
 	}
 }
 
@@ -4205,13 +4256,16 @@ void GameCoreSection::draw(Graphics& gfx)
 	gsys->mTimer->start("se updt", true);
 #if defined(PIKI_PC_PORT)
 	// Netplay: audio is local output, updated in the presentation pass with
-	// the listener at the local captain; the sim pass never touches it.
+	// the listener at the local captain (between the two when both play on
+	// this screen); the sim pass never touches it.
 	if (pc_netplay_present_two_pass_active()) {
 		if (!pc_netplay_present_sim_side() && mRenderPass == 0) {
 			if (gameflow.mMoviePlayer->mIsActive) {
 				Vector3f pos;
 				gameflow.mMoviePlayer->getLookAtPos(pos);
 				seSystem->update(gfx, pos);
+			} else if (!pc_netplay_present_single_view() && mNavi2 && mNavi2->isAlive()) {
+				seSystem->update(gfx, (mNavi->mSRT.t + mNavi2->mSRT.t) * 0.5f);
 			} else {
 				Navi* listener = (pc_netplay_present_local_player() == 1 && mNavi2) ? mNavi2 : mNavi;
 				seSystem->update(gfx, listener->mSRT.t);

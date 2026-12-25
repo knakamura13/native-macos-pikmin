@@ -167,6 +167,28 @@ private:
 
 	// ── Terreno ──
 	bool ensureTerrain();
+	/// En un nivel importado (sin terreno propio): el agua pasa a poner un
+	/// bloque de agua y la pintura pinta la malla, sin pasar el mapa a
+	/// cuadrícula (true si se ha encargado de elegir la herramienta).
+	bool toolOnImportedLevel(Tool t);
+	// Pintura sobre las mallas importadas (issue #376).
+	bool meshPaintMode() const;
+	struct MeshPaintTris {
+		std::string asset;
+		Xform pose;
+		std::vector<std::array<V3, 3>> world; ///< en el orden de DocProp::paint
+	};
+	std::map<int, MeshPaintTris> meshPaintCache_; ///< por índice de prop
+	const MeshPaintTris& meshPaintTris(int prop);
+	bool meshPaintRay(const Ray& ray, V3& hit);
+	void applyMeshPaint(const V3& at);
+	void drawMeshPaintOptions();
+	std::vector<nectar::DocMaterial> meshPaintPalette_;
+	int meshPaintMaterial_ = 0; ///< -1 = quitar la pintura
+	/// Papel de una malla importada (0 suelo, 1 solo colisión, 2 solo visual, 3 objeto sólido).
+	static void applyMeshRole(nectar::DocProp& p, int role);
+	int meshRole_           = 0;
+	float meshImportScale_ = 1.0f; ///< con la que se importó la malla que se va a poner
 	void applyBrush(const V3& at, float dt);
 	bool applyRamp(const V3& from, const V3& to);
 	void growMap(int dx, int dz);
@@ -195,11 +217,12 @@ private:
 	std::string markerAsset(const ItemRef& r) const;
 	std::string placeAsset(const PlaceChoice& c) const;
 	Rgba markerTint(const ItemRef& r) const;
+	Rgba placeTint(const PlaceChoice& c) const; ///< el de markerTint, para lo que se va a poner
 	M4 itemMatrix(const ItemRef& r, bool twin) const;
 	unsigned thumb(const std::string& path);
 	unsigned assetThumb(const std::string& asset);
 	/// Casilla del catálogo: tarjeta con la miniatura sobre fondo claro y el nombre debajo.
-	bool thumbCard(unsigned tex, const std::string& name, bool on, float w, bool favourite = false);
+	bool thumbCard(unsigned tex, const std::string& name, bool on, float w, bool favourite = false, const Rgba& tint = Rgba());
 
 	// ── Campañas (user/campaigns/<id>/) ──
 	std::string campaignsDir() const;
@@ -362,7 +385,11 @@ private:
 
 	// Materiales
 	bool openMatBrowser_  = false;
-	int matBrowserTarget_ = -1; // -1 añadir a la paleta, -2 paredes del borde, k cambiar el k
+	// -1 añadir a la paleta, -2 paredes del borde, k cambiar el k,
+	// kMatBrowserBlock - i el material del bloque i.
+	static constexpr int kMatBrowserBlock = -10;
+	static constexpr int kMatBrowserMeshPaint = -3; ///< añadir a la paleta de pintar mallas
+	int matBrowserTarget_ = -1;
 	std::string matBrowserCourse_;
 	std::map<std::string, std::shared_ptr<nectar::Model>> courseModels_;
 	std::map<std::string, unsigned> swatches_;

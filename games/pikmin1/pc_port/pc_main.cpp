@@ -54,6 +54,7 @@ __declspec(dllexport) int           AmdPowerXpressRequestHighPerformance = 1;
 #include "gl/pc_texpack.h"
 #ifdef __ANDROID__
 #include "android/pc_android.h"
+#include "CardUtil.h"
 #endif
 #include "settings/pc_settings.h"
 #include "mods/pc_hd_model_convert.h"
@@ -250,6 +251,15 @@ int main(int argc, char* argv[])
     printf("[PC Port] Game exited normally.\n");
 #if PIKI_SCENARIOS
     if (pc_scenario_active()) return pc_scenario_exit_code();
+#endif
+#ifdef __ANDROID__
+    // Android would keep this process and call main() again on the old statics,
+    // which still point into the freed audio heap. End it, as Pikmin 2 does.
+    // A save still running on the card thread gets up to two seconds to finish.
+    for (int i = 0; i < 200 && CardUtilIsCardBusy(); ++i) SDL_Delay(10);
+    std::fflush(nullptr);
+    // Not exit(): static destructors would run under the threads still alive.
+    std::_Exit(0);
 #endif
     return 0;
 }

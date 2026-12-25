@@ -15,6 +15,7 @@
 //    botones de cristal) se lee de los datos que el usuario extrajo de su
 //    propio disco. Sin instalación se dibuja una pradera con flores.
 #include "launcher_gui.h"
+#include "../pc_mac_keys.h"
 
 #include "bti_decode.h"
 #include "button_layout.h"
@@ -1419,21 +1420,17 @@ struct Hub {
     // o dos con los dos editores (HD textures baja a la segunda).
     float editorRows() const
     {
-        return (!state.mapEditor.empty() && !state.modelMaker.empty()) ? 2.0f : 1.0f;
+        // Con el editor de mapas, Content va en una segunda fila.
+        return !state.mapEditor.empty() ? 2.0f : 1.0f;
     }
 
     // Borde inferior de las páginas Games y Move Install.
     // Por encima del pie ("Installed in: ...").
     static float pageBottom(ImVec2 size) { return hubPageBottom(size.y); }
 
-    // Create shortcut (#336), the last row under each installed game. Not on
-    // Android: home-screen shortcuts there are separate.
-    static constexpr bool kShortcutButton =
-#ifdef __ANDROID__
-        false;
-#else
-        true;
-#endif
+    // Create shortcut (#336), the last row under each installed game.
+    // Android pins it on the home screen; the other systems write a shortcut.
+    static constexpr bool kShortcutButton = true;
 
     // Filas de botones bajo la portada de un juego.
     float columnRows(int game) const
@@ -1449,6 +1446,17 @@ struct Hub {
 
     // Filas de botones de la columna más alta.
     float gamesRows() const { return std::max(columnRows(0), columnRows(1)); }
+
+    // Botones centrados bajo los dos juegos: el creador de modelos (uno para
+    // los dos juegos, con alguno instalado) y Update (con Pikmin 1).
+    bool showModelMaker() const
+    {
+        return !state.modelMaker.empty() && (state.games[0].installed || state.games[1].installed);
+    }
+    int centredRows() const
+    {
+        return (showModelMaker() ? 1 : 0) + (state.games[int(HubGame::Pikmin1)].installed ? 1 : 0);
+    }
 
     // Una página que no cabe se dibuja dentro de una región con scroll que
     // ocupa de `top` al borde inferior; devuelve dónde empieza su contenido.
@@ -1473,8 +1481,8 @@ struct Hub {
     void drawGames(float top, ImVec2 size, float dt, float t)
     {
         const float rows = gamesRows();
-        const bool hasUpdate = state.games[int(HubGame::Pikmin1)].installed;
-        const GamesLayout layout = fitGames(size.x, pageBottom(size) - top, rows, hasUpdate);
+        const float centred = float(centredRows());
+        const GamesLayout layout = fitGames(size.x, pageBottom(size) - top, rows, centred > 0.0f, {}, std::max(1.0f, centred));
         if (layout.scroll) top = beginPageScroll("##games", top, size);
         drawGamesBody(top, size, dt, t, layout);
         if (layout.scroll) endPageScroll(top, layout.content);
@@ -1517,28 +1525,24 @@ struct Hub {
                 ImGui::SetCursorScreenPos(ImVec2(centre - wideW * 0.5f, below + buttonsGap));
                 if (glassButton("Install", role::kGameWide, 44.0f)) choose(HubAction::Install, HubGame(i));
             } else {
+                // El creador de modelos va centrado bajo los dos juegos (es de los dos).
                 const bool editor = !isPikmin2 && !state.mapEditor.empty();
-                const bool models = !isPikmin2 && !state.modelMaker.empty();
-                if (editor && models) {
-                    // Los dos editores arriba; HD textures y Characters (instalar
-                    // un personaje del creador) en la segunda fila.
+                if (editor) {
+                    // Editor de mapas y HD textures arriba; Content debajo.
                     ImGui::SetCursorScreenPos(ImVec2(left, below + buttonsGap));
                     if (glassButton("Map editor", role::kGameTool, 44.0f)) choose(HubAction::MapEditor, HubGame(i));
                     ImGui::SetCursorScreenPos(ImVec2(right, below + buttonsGap));
-                    if (glassButton("Model maker", role::kGameTool, 44.0f)) choose(HubAction::ModelMaker, HubGame(i));
+                    if (glassButton("HD textures", role::kGameTool, 44.0f)) choose(HubAction::TexturePack, HubGame(i));
                     ImGui::SetCursorScreenPos(ImVec2(left, below + buttonsGap + 44.0f + 10.0f));
-                    if (glassButton("HD textures", role::kGameTool, 44.0f)) choose(HubAction::TexturePack, HubGame(i));
-                    ImGui::SetCursorScreenPos(ImVec2(right, below + buttonsGap + 44.0f + 10.0f));
-                    if (glassButton("Characters", role::kGameTool, 44.0f)) choose(HubAction::InstallCharacter, HubGame(i));
-                } else if (editor || models) {
-                    ImGui::SetCursorScreenPos(ImVec2(left, below + buttonsGap));
-                    if (editor && glassButton("Map editor", role::kGameTool, 44.0f)) choose(HubAction::MapEditor, HubGame(i));
-                    if (models && glassButton("Model maker", role::kGameTool, 44.0f)) choose(HubAction::ModelMaker, HubGame(i));
-                    ImGui::SetCursorScreenPos(ImVec2(right, below + buttonsGap));
-                    if (glassButton("HD textures", role::kGameTool, 44.0f)) choose(HubAction::TexturePack, HubGame(i));
+                    if (glassButton("Content", role::kGameTool, 44.0f)) choose(HubAction::InstallCharacter, HubGame(i));
                 } else {
-                    ImGui::SetCursorScreenPos(ImVec2(centre - wideW * 0.5f, below + buttonsGap));
-                    if (glassButton("HD textures", role::kGameWide, 44.0f)) choose(HubAction::TexturePack, HubGame(i));
+                    // HD textures y Content (mapas, campañas y personajes del
+                    // jugador; en Pikmin 2, solo personajes). En Android, con el
+                    // selector de archivos del sistema.
+                    ImGui::SetCursorScreenPos(ImVec2(left, below + buttonsGap));
+                    if (glassButton("HD textures", role::kGameTool, 44.0f)) choose(HubAction::TexturePack, HubGame(i));
+                    ImGui::SetCursorScreenPos(ImVec2(right, below + buttonsGap));
+                    if (glassButton("Content", role::kGameTool, 44.0f)) choose(HubAction::InstallCharacter, HubGame(i));
                 }
             }
 #if PIKMIN_LAUNCHER_NETPLAY
@@ -1564,10 +1568,18 @@ struct Hub {
             ImGui::PopID();
         }
 
-        // Un solo Update, centrado entre los dos juegos y debajo de sus botones.
+        // Centrados entre los dos juegos y debajo de sus botones: el creador de
+        // modelos (de los dos juegos) y un solo Update.
+        float centreY = cardY + layout.coverH + layout.space.name + buttonsGap + 44.0f + layout.space.update
+                      + (gamesRows() - 1.0f) * (44.0f + 10.0f);
+        if (showModelMaker()) {
+            ImGui::SetCursorScreenPos(ImVec2((size.x - wideW) * 0.5f, centreY));
+            if (glassButton("Model maker", role::kGameWide, 44.0f))
+                choose(HubAction::ModelMaker, state.games[0].installed ? HubGame::Pikmin1 : HubGame::Pikmin2);
+            centreY += 44.0f + 10.0f;
+        }
         if (state.games[int(HubGame::Pikmin1)].installed) {
-            const float y = cardY + layout.coverH + layout.space.name + buttonsGap + 44.0f + layout.space.update
-                          + (gamesRows() - 1.0f) * (44.0f + 10.0f);
+            const float y = centreY;
             // Con versión nueva en GitHub el botón lo dice ("Update to 1.0").
             std::string updateLabel = "Update";
             if (releaseCheck && releaseCheck->done) {
@@ -3463,8 +3475,9 @@ struct HubWindow::Impl {
     bool playRequested = false;
     HubGame installGame = HubGame::Pikmin1; // juego que instalan los modales de rutas y progreso
     std::function<HubResult()> homeLoop;   // ver setHomeLoop
+    std::function<bool(HubGame& game)> pendingLaunch; // Android shortcut while the home screen is up
 
-    enum class Modal { None, Paths, Progress, Message };
+    enum class Modal { None, Paths, Progress, Message, Content };
     Modal modal = Modal::None;
     // Rutas
     std::string rom, installDirectory;
@@ -3477,6 +3490,11 @@ struct HubWindow::Impl {
     std::string messageTitle, messageText, primaryLabel, secondaryLabel, cancelLabel;
     bool messageIsError = false;
     int answer = -1; // 0 principal, 1 secundario
+    // Contenido (botón Content)
+    std::string contentTitle, contentNote;
+    std::vector<ContentRow> contentRows;
+    ContentPick contentPick;
+    bool contentAnswered = false;
     // Non-empty while waitForDialog() has a native dialog open: names it for
     // the "Waiting for the ..." veil, and the window takes no input.
     std::string dialogWaiting;
@@ -3639,6 +3657,82 @@ struct HubWindow::Impl {
         endModal();
     }
 
+    void drawContent(ImVec2 size)
+    {
+        const float width = std::min(size.x - 80.0f, 760.0f) - 68.0f;
+        const float listH = std::max(160.0f, std::min(size.y - 300.0f, 440.0f));
+        const ImVec2 panel(width + 68.0f, listH + 200.0f);
+        const ImVec2 at = beginModal(size, panel);
+        title(at, contentTitle.c_str());
+        ImGui::GetWindowDrawList()->AddText(hub->fonts.body, 18.0f, ImVec2(at.x, at.y + 48.0f), col(ImVec4(1.0f, 0.93f, 0.80f, 0.85f)),
+                                            contentNote.c_str(), nullptr, width);
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + 82.0f));
+        ImGui::BeginChild("##content", ImVec2(width, listH), false);
+        const float rowH = 46.0f, buttonW = 112.0f;
+        if (contentRows.empty()) {
+            ImGui::GetWindowDrawList()->AddText(hub->fonts.body, 20.0f, ImGui::GetCursorScreenPos(), col(ImVec4(1, 1, 1, 0.6f)),
+                                                "Nothing installed yet. Import a map pack or a character.");
+        }
+        for (std::size_t i = 0; i < contentRows.size(); ++i) {
+            const ContentRow& r = contentRows[i];
+            ImGui::PushID(int(i));
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (r.header) {
+                dl->AddText(hub->fonts.title, 22.0f, ImVec2(p.x, p.y + 10.0f), col(kOrange), r.name.c_str());
+                ImGui::Dummy(ImVec2(width - 16.0f, 40.0f));
+                ImGui::PopID();
+                continue;
+            }
+            dl->AddRectFilled(p, ImVec2(p.x + width - 16.0f, p.y + rowH - 4.0f), IM_COL32(255, 255, 255, 14), 10.0f);
+            const float textW = width - 16.0f - 2.0f * buttonW - 36.0f;
+            dl->PushClipRect(p, ImVec2(p.x + textW + 12.0f, p.y + rowH), true);
+            dl->AddText(hub->fonts.body, 19.0f, ImVec2(p.x + 12.0f, p.y + 4.0f), col(ImVec4(1, 1, 1, 1)), r.name.c_str());
+            dl->AddText(hub->fonts.body, 15.0f, ImVec2(p.x + 12.0f, p.y + 24.0f), col(ImVec4(1.0f, 0.93f, 0.80f, 0.7f)), r.detail.c_str());
+            dl->PopClipRect();
+            ImGui::SetCursorScreenPos(ImVec2(p.x + width - 16.0f - 2.0f * buttonW - 12.0f, p.y + 3.0f));
+            if (hub->glassButton("Export", ImVec2(buttonW, rowH - 10.0f))) {
+                contentPick     = { ContentPick::Export, int(i) };
+                contentAnswered = true;
+            }
+            ImGui::SameLine(0.0f, 6.0f);
+            if (hub->glassButton("Remove", ImVec2(buttonW, rowH - 10.0f))) {
+                contentPick     = { ContentPick::Remove, int(i) };
+                contentAnswered = true;
+            }
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rowH));
+            ImGui::Dummy(ImVec2(1.0f, 0.0f));
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        const float buttonsY = at.y + panel.y - 96.0f;
+        const float bigW     = 200.0f;
+        ImGui::SetCursorScreenPos(ImVec2(at.x + width - bigW, buttonsY));
+        if (hub->glassButton("Import...", ImVec2(bigW, 50.0f), true)) {
+            contentPick     = { ContentPick::Import, -1 };
+            contentAnswered = true;
+        }
+        ImGui::SetCursorScreenPos(ImVec2(at.x, buttonsY));
+        if (hub->glassButton("Close", ImVec2(bigW, 50.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape) || gamepadBackPressed()) {
+            contentPick     = { ContentPick::Close, -1 };
+            contentAnswered = true;
+        }
+        endModal();
+    }
+
+    ContentPick content(const std::string& heading, const std::string& note, const std::vector<ContentRow>& rows)
+    {
+        modal           = Modal::Content;
+        contentTitle    = heading;
+        contentNote     = note;
+        contentRows     = rows;
+        contentPick     = ContentPick();
+        contentAnswered = false;
+        while (!contentAnswered && !quitRequested) frame();
+        modal = Modal::None;
+        return contentPick;
+    }
+
     void drawMessage(ImVec2 size)
     {
         const float width = std::min(size.x - 80.0f, 640.0f) - 68.0f;
@@ -3792,6 +3886,7 @@ struct HubWindow::Impl {
         case Modal::Paths: drawPaths(size); break;
         case Modal::Progress: drawProgress(size, t); break;
         case Modal::Message: drawMessage(size); break;
+        case Modal::Content: drawContent(size); break;
         }
         ImGui::EndDisabled();
         if (waiting) drawDialogVeil(size);
@@ -3882,9 +3977,18 @@ bool HubWindow::open(const HubState& state, std::string& error)
         error = SDL_GetError();
         return false;
     }
+    // The launcher is its own process. A held key would open the macOS accent
+    // popup here too. Text fields in this window stay on; only the popup goes.
+    pc_mac_disable_press_and_hold();
     // Controllers opened before or after launch. A failure here leaves the
     // mouse and keyboard launcher unchanged.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+#ifdef __ANDROID__
+    // The game sets this before SDL_Init (issue #177). The launcher did not,
+    // so HIDAPI still claimed a Bluetooth DualShock 4, the Android joystick
+    // was never created, and menus only saw Cross/Circle as Enter/Escape.
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+#endif
     m.gameController = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
     noteGamepadSubsystem(m.gameController);
 #ifdef __ANDROID__
@@ -4015,7 +4119,15 @@ HubResult HubWindow::runHome()
     m.modal = Impl::Modal::None;
     m.hub->chosen = false;
     m.result = HubResult();
-    while (!m.quitRequested && !m.hub->chosen) m.frame();
+    while (!m.quitRequested && !m.hub->chosen) {
+        m.frame();
+        if (!m.pendingLaunch) continue;
+        HubGame game = HubGame::Pikmin1;
+        if (!m.pendingLaunch(game)) continue;
+        m.result.action = HubAction::Play;
+        m.result.game = game;
+        break;
+    }
     if (m.quitRequested) m.result.action = HubAction::Quit;
     return m.result;
 }
@@ -4036,6 +4148,8 @@ void HubWindow::showNotice(const std::string& text)
     mImpl->hub->notify(text);
     mImpl->hub->toastTime = 8.0f; // long enough to read before it fades
 }
+
+void HubWindow::setPendingLaunch(std::function<bool(HubGame& game)> poll) { mImpl->pendingLaunch = std::move(poll); }
 
 void HubWindow::markInstalled(HubGame game, const std::string& directory, const std::string& executable,
                               const std::string& discId)
@@ -4086,6 +4200,11 @@ int HubWindow::ask(const std::string& title, const std::string& text, const std:
 {
     Impl& m = *mImpl;
     return m.message(title, text, primary, secondary, isError, cancel);
+}
+
+ContentPick HubWindow::pickContent(const std::string& title, const std::string& note, const std::vector<ContentRow>& rows)
+{
+    return mImpl->content(title, note, rows);
 }
 
 bool HubWindow::choosePaths(const std::function<std::string()>& chooseRom,

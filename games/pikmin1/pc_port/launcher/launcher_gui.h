@@ -72,6 +72,18 @@ struct HubState {
     std::function<bool(bool keep, std::string& message)> setKeepSettingsInGameFolder;
 };
 
+// Botón Content: una fila de la lista (o el título de una sección).
+struct ContentRow {
+    std::string name, detail;
+    bool header = false;
+};
+// Lo que se pulsó en el modal de contenido.
+struct ContentPick {
+    enum Action { Close, Import, Export, Remove };
+    Action action = Close;
+    int row       = -1; ///< fila de Export y Remove
+};
+
 struct HubResult {
     HubAction action = HubAction::Quit;
     HubGame game = HubGame::Pikmin1;
@@ -105,6 +117,11 @@ public:
     void setHomeLoop(std::function<HubResult()> loop);
     // Short notice at the bottom of the home screen (why --launch opened it).
     void showNotice(const std::string& text);
+    // Android: a shortcut can arrive while the home screen is up (onNewIntent).
+    // Called every home frame. Empty elsewhere, so desktop never sees it.
+    // Return true to leave the home screen and play `game`; the callback
+    // shows the fallback notice itself when the game cannot start.
+    void setPendingLaunch(std::function<bool(HubGame& game)> poll);
     // The game's cover as a 256x256 PNG icon for its shortcut (#336), from
     // the launcher's cover cache. Empty if the cover was never downloaded.
     std::vector<unsigned char> gameIconPng(HubGame game) const;
@@ -119,6 +136,9 @@ public:
     int ask(const std::string& title, const std::string& text, const std::string& primary,
             const std::string& secondary = std::string(), bool isError = false,
             const std::string& cancel = std::string());
+    // Modal del botón Content: la lista de lo instalado (con Export y Remove
+    // en cada fila), Import y Close. Vuelve en cuanto se pulsa algo.
+    ContentPick pickContent(const std::string& title, const std::string& note, const std::vector<ContentRow>& rows);
 
     bool choosePaths(const std::function<std::string()>& chooseRom,
                      const std::function<std::string(const std::string& currentInstallDirectory)>&

@@ -97,10 +97,16 @@ std::vector<std::string> entries(s32 channel)
 	std::vector<std::string> result;
 	if (!ensureCard(channel)) return result;
 	std::error_code error;
-	for (const auto& entry : fs::directory_iterator(root(channel), error)) {
-		const std::string name = entry.path().filename().string();
-		if (entry.is_regular_file() && name.rfind(".meta_", 0) != 0 && name.rfind(".tmp_", 0) != 0) result.push_back(name);
+	// error_code overloads throughout this file: nothing catches an exception
+	// on the card thread, so a folder that refuses access would end the game.
+	for (fs::directory_iterator it(root(channel), error), end; !error && it != end; it.increment(error)) {
+		const std::string name = it->path().filename().string();
+		std::error_code ignored;
+		if (it->is_regular_file(ignored) && name.rfind(".meta_", 0) != 0 && name.rfind(".tmp_", 0) != 0) result.push_back(name);
 	}
+	// File numbers are positions in this list, so half a list would name the
+	// wrong files.
+	if (error) result.clear();
 	std::sort(result.begin(), result.end());
 	if (result.size() > CARD_MAX_FILE) result.resize(CARD_MAX_FILE);
 	return result;
@@ -139,8 +145,11 @@ CARDStat loadStat(s32 channel, const std::string& name)
 		// compares those bytes against the disc and refuses a file that does
 		// not match, so it kept deleting and recreating its own save. Heal
 		// such a record on read rather than make anyone start over.
+		// The launcher keeps the disc's own region (GPIP) on a save it imports,
+		// but this port reports one ID in every build. A Pikmin record of any
+		// region is ours, or the game would skip that save and overwrite it.
 		static const u8 kNoGame[4] = { 0, 0, 0, 0 };
-		if (std::memcmp(stored.gameName, kNoGame, sizeof(kNoGame)) == 0) {
+		if (std::memcmp(stored.gameName, kNoGame, sizeof(kNoGame)) == 0 || std::memcmp(stored.gameName, "GPI", 3) == 0) {
 			std::memcpy(stored.gameName, stat.gameName, sizeof(stored.gameName));
 			std::memcpy(stored.company, stat.company, sizeof(stored.company));
 		}
@@ -160,7 +169,8 @@ CARDStat loadStat(s32 channel, const std::string& name)
 bool replaceFile(const fs::path& tmp, const fs::path& target)
 {
 #if defined(_WIN32)
-	if (fs::exists(target)) {
+	std::error_code ignored;
+	if (fs::exists(target, ignored)) {
 		if (ReplaceFileW(target.c_str(), tmp.c_str(), nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr)) return true;
 	}
 	return MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
@@ -457,7 +467,9 @@ s32 CARDCreate(s32 channel, const char* fileName, u32 size, CARDFileInfo* info)
 	if (const s32 fault = CARD_FAULT(CREATE)) return finish(channel, fault);
 	if (name.empty() || name.size() >= CARD_FILENAME_MAX) return finish(channel, CARD_RESULT_NAMETOOLONG);
 	if (!ensureCard(channel)) return finish(channel, CARD_RESULT_NOCARD);
-	if (fs::exists(dataPath(channel, name))) return finish(channel, CARD_RESULT_EXIST);
+	std::error_code error;
+	if (fs::exists(dataPath(channel, name), error)) return finish(channel, CARD_RESULT_EXIST);
+	if (error) return finish(channel, CARD_RESULT_IOERROR);
 	if (entries(channel).size() >= CARD_MAX_FILE) return finish(channel, CARD_RESULT_LIMIT);
 	s32 freeBytes = 0, freeFiles = 0;
 	CARDFreeBlocks(channel, &freeBytes, &freeFiles);
@@ -547,12 +559,13 @@ s32 CARDRename(s32 channel, const char* oldName, const char* newName)
 {
 	cardtrace("CARDRename", (std::string(oldName ? oldName : "-") + " -> " + (newName ? newName : "-")).c_str());
 	const std::string oldSafe = safeName(oldName), newSafe = safeName(newName);
-	if (!fs::exists(dataPath(channel, oldSafe))) return finish(channel, CARD_RESULT_NOFILE);
-	if (fs::exists(dataPath(channel, newSafe))) return finish(channel, CARD_RESULT_EXIST);
 	std::error_code error;
+	if (!fs::exists(dataPath(channel, oldSafe), error)) return finish(channel, error ? CARD_RESULT_IOERROR : CARD_RESULT_NOFILE);
+	if (fs::exists(dataPath(channel, newSafe), error)) return finish(channel, CARD_RESULT_EXIST);
+	if (error) return finish(channel, CARD_RESULT_IOERROR);
 	fs::rename(dataPath(channel, oldSafe), dataPath(channel, newSafe), error);
 	if (error) return finish(channel, CARD_RESULT_IOERROR);
-	if (fs::exists(metaPath(channel, oldSafe))) fs::rename(metaPath(channel, oldSafe), metaPath(channel, newSafe), error);
+	if (fs::exists(metaPath(channel, oldSafe), error)) fs::rename(metaPath(channel, oldSafe), metaPath(channel, newSafe), error);
 	CARDStat stat = loadStat(channel, newSafe); saveStat(channel, newSafe, stat);
 	return finish(channel, error ? CARD_RESULT_IOERROR : CARD_RESULT_READY);
 }

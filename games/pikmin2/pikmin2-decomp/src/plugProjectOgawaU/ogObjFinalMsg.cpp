@@ -1,3 +1,7 @@
+#include "pc_menu_tap.h"
+#if PIKI_PC_MENU_TAP
+#include "Dolphin/pad.h"
+#endif
 #include "og/newScreen/FinalMsg.h"
 #include "og/newScreen/SMenu.h"
 #include "og/Screen/ogScreen.h"
@@ -8,6 +12,10 @@
 #include "System.h"
 #include "Controller.h"
 #include "trig.h"
+
+#ifdef PIKI_PC_PORT
+extern "C" void pc_gfx_p2_2d_widen_noclip(int on);
+#endif
 
 namespace og {
 namespace newScreen {
@@ -126,6 +134,19 @@ bool ObjFinalMsg::menu()
 	mMenuMgr->update();
 
 	u32 input = pad->getButtonDown();
+#if PIKI_PC_MENU_TAP
+	pc_menu_plate(PAD_BUTTON_B, "B Quit");
+	{
+		bool pcActivate = false;
+		const int sel   = mMenuMgr->pcPointerUpdate(mCurrSel, &pcActivate);
+		if (sel >= 0 && sel != mCurrSel) {
+			mCurrSel = sel;
+			mMenuMgr->select(mCurrSel);
+			blink_Menu(mCurrSel);
+		}
+		if (pcActivate) input |= Controller::PRESS_A;
+	}
+#endif
 
 	if (input & Controller::PRESS_UP) {
 		if (mCurrSel > 0) {
@@ -165,8 +186,15 @@ void ObjFinalMsg::doDraw(Graphics& gfx)
 {
 	if (mScreen) {
 		J2DGrafContext* persp = &gfx.mPerspGraph;
+#ifdef PIKI_PC_PORT
+		// Entra y sale por un lado de la ventana: sin recorte a 4:3.
+		pc_gfx_p2_2d_widen_noclip(1);
+#endif
 		mScreen->draw(gfx, *persp);
 		mMenuMgr->draw(persp);
+#ifdef PIKI_PC_PORT
+		pc_gfx_p2_2d_widen_noclip(0);
+#endif
 	}
 }
 

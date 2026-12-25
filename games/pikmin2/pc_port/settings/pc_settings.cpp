@@ -43,6 +43,10 @@
 #include <mutex>
 
 #include "pc_window.h"
+#include "pc_menu_tap.h"
+#include "pc_dpad_keys.h"
+#include "pc_menu_pointer.h"
+#include "pc_pause_key.h"
 #include "pc_gyro.h"
 #if !PIKI_P2_HOST
 #include "pc_permadeath.h"
@@ -57,6 +61,7 @@
 #include "pc_speedrun.h"
 #if PIKI_P2_HOST
 #include "pc_p2_captains.h"
+#include "mods/pc_p2_pikmin_models.h"
 #include "pc_p2_coop.h"
 #include "pc_p2_captain_preview.h"
 #include "randomizer/pc_randomizer.h"
@@ -242,6 +247,12 @@ struct PcConfig {
     // pc_p2_captains.h). -1 en el capitán 2 es el original (Louie o el Presidente).
     int p2Captain1 = 0;
     int p2Captain2 = -1;
+    // Personaje del creador de modelos elegido (su carpeta en Load/Characters);
+    // vacío = el de p2Captain1/2. Por carpeta y no por número: el orden cambia
+    // al instalar o quitar personajes.
+    std::string p2Captain1Id, p2Captain2Id;
+    // Modelo de Pikmin del creador de modelos por color (EPikiKind 0-4), por id.
+    std::string pikminModel[PC_P2_PIKMIN_MODEL_COLOURS];
     // Última elección del selector 1P/2P, solo para preseleccionarla. La
     // partida en sí no la guarda (PLAN_COOP).
     int coopPlayers = 1;
@@ -360,6 +371,9 @@ struct PcConfig {
         dayMinutes = 0;
         p2Captain1 = 0;
         p2Captain2 = -1;
+        p2Captain1Id.clear();
+        p2Captain2Id.clear();
+        for (std::string& m : pikminModel) m.clear();
         coopPlayers = 1;
 #if PIKI_PC_TOUCH
         coopSplit = 1;
@@ -1000,6 +1014,26 @@ void startVideoConfirm() {
 }
 
 void saveConfig(); // defined below
+
+#if PIKI_P2_HOST
+// Elección de cada capitán: de serie (p2Captain1/2) o un personaje propio por su
+// carpeta (p2Captain1Id/2Id). Un personaje propio que ya no está vuelve al de serie.
+int p2SavedCaptain(int captain)
+{
+    const std::string& id = captain == 0 ? sConfig.p2Captain1Id : sConfig.p2Captain2Id;
+    const int custom      = pc_p2_custom_character_find(id.c_str());
+    if (custom >= 0) return custom;
+    return captain == 0 ? sConfig.p2Captain1 : sConfig.p2Captain2;
+}
+
+void p2StoreCaptain(int captain, int character)
+{
+    const bool custom = pc_p2_character_is_custom(character);
+    (captain == 0 ? sConfig.p2Captain1 : sConfig.p2Captain2)     = custom ? (captain == 0 ? 0 : -1) : character;
+    (captain == 0 ? sConfig.p2Captain1Id : sConfig.p2Captain2Id) = custom ? pc_p2_custom_character_id(character) : "";
+    pc_p2_captain_set_choice(captain, character);
+}
+#endif
 void mainRowChange(int row, bool left, bool right, bool ok);
 void mainRowValue(int row, char* out, size_t n);
 void advancedRowChange(int row, bool left, bool right);
@@ -1166,6 +1200,11 @@ unsigned char pc_settings_startup_language(void) {
     return language;
 }
 
+const char* pc_settings_get_pikmin_model(int color)
+{
+    return color >= 0 && color < PC_P2_PIKMIN_MODEL_COLOURS ? sConfig.pikminModel[color].c_str() : "";
+}
+
 unsigned char pc_settings_get_language(void) {
     if (sLanguage == 0xFF) pc_settings_startup_language();
     return sLanguage;
@@ -1189,6 +1228,8 @@ void saveConfig() {
         return;
     }
     out << "# Open Nectar settings (F1 in-game to change)\n";
+    out << "pauseAltDefaultMigrated = 1\n";
+    out << "dpadSecondDefaultMigrated = 1\n";
     out << "windowWidth = " << sConfig.windowWidth << "\n";
     out << "windowHeight = " << sConfig.windowHeight << "\n";
     out << "displayMode = " << sConfig.displayMode << "\n";
@@ -1251,6 +1292,12 @@ void saveConfig() {
 #if PIKI_P2_HOST
     out << "p2Captain1 = " << sConfig.p2Captain1 << "\n";
     out << "p2Captain2 = " << sConfig.p2Captain2 << "\n";
+    out << "p2Captain1Id = " << sConfig.p2Captain1Id << "\n";
+    out << "p2Captain2Id = " << sConfig.p2Captain2Id << "\n";
+    {
+        static const char* const kKeys[PC_P2_PIKMIN_MODEL_COLOURS] = { "Blue", "Red", "Yellow", "Purple", "White", "Bulbmin" };
+        for (int c = 0; c < PC_P2_PIKMIN_MODEL_COLOURS; c++) out << "pikminModel" << kKeys[c] << " = " << sConfig.pikminModel[c] << "\n";
+    }
 #endif
     out << "coopPlayers = " << sConfig.coopPlayers << "\n";
     out << "coopSplit = " << sConfig.coopSplit << "\n";
@@ -1325,6 +1372,9 @@ void loadConfig() {
         return;
     }
     sHadConfigFile = true;
+    bool pauseAltDefaultMigrated = false;
+    bool dpadSecondDefaultMigrated = false;
+    bool pauseSecondBindingStored = false;
     std::string line;
     while (std::getline(in, line)) {
         size_t a = line.find_first_not_of(" \t");
@@ -1550,6 +1600,14 @@ void loadConfig() {
             sConfig.p2Captain1 = atoi(val.c_str());
             if (sConfig.p2Captain1 < 0 || sConfig.p2Captain1 >= PC_P2_CHAR_COUNT) sConfig.p2Captain1 = 0;
         }
+        else if (key == "p2Captain1Id") sConfig.p2Captain1Id = val;
+        else if (key == "pikminModelBlue") sConfig.pikminModel[0] = val;
+        else if (key == "pikminModelRed") sConfig.pikminModel[1] = val;
+        else if (key == "pikminModelYellow") sConfig.pikminModel[2] = val;
+        else if (key == "pikminModelPurple") sConfig.pikminModel[3] = val;
+        else if (key == "pikminModelWhite") sConfig.pikminModel[4] = val;
+        else if (key == "pikminModelBulbmin") sConfig.pikminModel[5] = val;
+        else if (key == "p2Captain2Id") sConfig.p2Captain2Id = val;
         else if (key == "p2Captain2") {
             sConfig.p2Captain2 = atoi(val.c_str());
             if (sConfig.p2Captain2 < -1 || sConfig.p2Captain2 >= PC_P2_CHAR_COUNT) sConfig.p2Captain2 = -1;
@@ -1612,12 +1670,19 @@ void loadConfig() {
         }
         else if (key == "stickInvert") sConfig.stickInvert = atoi(val.c_str()) & 3;
         else if (key == "cStickInvert") sConfig.cStickInvert = atoi(val.c_str()) & 3;
+        else if (key == "pauseAltDefaultMigrated") {
+            pauseAltDefaultMigrated = atoi(val.c_str()) != 0;
+        }
+        else if (key == "dpadSecondDefaultMigrated") {
+            dpadSecondDefaultMigrated = atoi(val.c_str()) != 0;
+        }
         else if (key.rfind("key2_", 0) == 0) {
             int idx = atoi(key.substr(5).c_str());
             if (idx >= 0 && idx < PC_KEY_ACT_COUNT) {
                 const int scancode = atoi(val.c_str());
                 if (pc_bind_is_valid(scancode)) {
                     sConfig.keyboardBindings2[idx] = scancode;
+                    if (idx == PC_KEY_ACT_START) pauseSecondBindingStored = true;
                 }
             }
         }
@@ -1645,9 +1710,36 @@ void loadConfig() {
         }
     }
     in.close();
+    if (!pauseSecondBindingStored) sConfig.keyboardBindings2[PC_KEY_ACT_START] = SDL_SCANCODE_UNKNOWN;
+    // Preserve a player's existing Left Option binding when migrating.
+    bool pauseAltInUse = false;
+    for (int i = 0; i < PC_KEY_ACT_COUNT; ++i) {
+        if (i != PC_KEY_ACT_START && (sConfig.keyboardBindings[i] == SDL_SCANCODE_LALT
+                                      || sConfig.keyboardBindings2[i] == SDL_SCANCODE_LALT)) {
+            pauseAltInUse = true;
+            break;
+        }
+    }
+    // Older settings with the default Pause key gain Left Option once.
+    sConfig.keyboardBindings2[PC_KEY_ACT_START] = pc_pause_second_binding(
+        sConfig.keyboardBindings[PC_KEY_ACT_START], sConfig.keyboardBindings2[PC_KEY_ACT_START],
+        pauseAltDefaultMigrated, pauseAltInUse);
+    // Older settings gain the number keys for the D-pad actions once. An action whose
+    // second key was never saved starts without one, because the file lists every action.
+    if (!dpadSecondDefaultMigrated) {
+        const int actions[4] = { PC_KEY_ACT_DPAD_UP, PC_KEY_ACT_DPAD_DOWN, PC_KEY_ACT_DPAD_LEFT, PC_KEY_ACT_DPAD_RIGHT };
+        for (int d = 0; d < 4; ++d) {
+            const int wanted = pc_dpad_default_second(d);
+            bool inUse = false;
+            for (int i = 0; i < PC_KEY_ACT_COUNT; ++i) {
+                if (sConfig.keyboardBindings[i] == wanted || (i != actions[d] && sConfig.keyboardBindings2[i] == wanted)) inUse = true;
+            }
+            sConfig.keyboardBindings2[actions[d]] = pc_dpad_second_binding(d, sConfig.keyboardBindings2[actions[d]], false, inUse);
+        }
+    }
 #if PIKI_P2_HOST
-    pc_p2_captain_set_choice(0, sConfig.p2Captain1);
-    pc_p2_captain_set_choice(1, sConfig.p2Captain2);
+    pc_p2_captain_set_choice(0, p2SavedCaptain(0));
+    pc_p2_captain_set_choice(1, p2SavedCaptain(1));
 #endif
     if (sConfig.windowWidth <= 0) sConfig.windowWidth = 1280;
     if (sConfig.windowHeight <= 0) sConfig.windowHeight = 720;
@@ -1773,7 +1865,7 @@ bool menuMouseNorm(float* nx, float* ny) {
 }
 
 // Accept: Enter, numpad Enter, Space, left click, and a non-mouse A binding.
-// Cancel: Escape, Backspace, right click, and a B binding that is not Shift.
+// Cancel: Escape, Backspace, right click, mouse Back, and a B binding that is not Shift.
 // A text field keeps Backspace for delete and does not call menuCancelKey.
 bool menuOkKey() {
     return keyWentDown(SDL_SCANCODE_RETURN) || keyWentDown(SDL_SCANCODE_KP_ENTER)
@@ -1788,6 +1880,7 @@ static bool menuCancelBinding(int bind) {
 bool menuCancelKey() {
     return keyWentDown(SDL_SCANCODE_ESCAPE) || keyWentDown(SDL_SCANCODE_BACKSPACE)
         || (sMenuMouseEdge & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0
+        || (sMenuMouseEdge & SDL_BUTTON(SDL_BUTTON_X1)) != 0
         || menuCancelBinding(pc_window_get_key_binding(PC_KEY_ACT_B))
         || menuCancelBinding(pc_window_get_key_binding2(PC_KEY_ACT_B));
 }
@@ -2109,9 +2202,10 @@ void pollMenuInput() {
         sResolutionIdx = idx >= 0 ? idx : defaultResolutionIndex();
     };
 
-    // F1 always toggles. Select/View can open the menu while it is closed;
-    // closing is handled after video confirmation has had first refusal.
-    if (keyWentDown(SDL_SCANCODE_F1) || toggleRequested) {
+    // F1 or the backtick key (top left on a Mac keyboard, no Fn needed) always
+    // toggles. Select/View can open the menu while it is closed; closing is
+    // handled after video confirmation has had first refusal.
+    if (keyWentDown(SDL_SCANCODE_F1) || keyWentDown(SDL_SCANCODE_GRAVE) || toggleRequested) {
         if (sMenuOpen) closeMenu();
         else {
             sMenuPlayer = 0;
@@ -2738,6 +2832,23 @@ void advancedRowChange(int row, bool left, bool right) {
 }
 
 void graphicsRowChange(int row, bool left, bool right, bool ok) {
+    // Modelos de Pikmin: el del juego y los de Load/Pikmin para ese color. Se
+    // aplican al cargar los Pikmin (la próxima zona o cueva).
+    if (row >= 14 && row <= 19) {
+        static const int kColour[6] = { 1, 2, 0, 3, 4, 5 }; // rojo, amarillo, azul, morado, blanco, Bulbmin
+        const int color = kColour[row - 14];
+        if (row == 14) pc_p2_pikmin_models_refresh(); // instalados con el juego abierto
+        const int count = pc_p2_pikmin_models_count(color);
+        int at          = -1; // -1 = el del juego
+        for (int k = 0; k < count; k++)
+            if (sPending.pikminModel[color] == pc_p2_pikmin_models_id(color, k)) at = k;
+        at = left ? (at + 1 + count) % (count + 1) - 1 : (at + 2) % (count + 1) - 1;
+        sPending.pikminModel[color] = at < 0 ? std::string() : std::string(pc_p2_pikmin_models_id(color, at));
+        if (!sProbing) sConfig.pikminModel[color] = sPending.pikminModel[color];
+        (void)right;
+        (void)ok;
+        return;
+    }
     // Texture packs lives in the Graphics page: it is a rendering choice,
     // it needs restarting to take effect, and it is opened rather than
     // cycled so the install entry has room next to the pack list.
@@ -3361,7 +3472,8 @@ void drawTextOutline(int x, int y, const char* fmt, Colour main, Colour shadow, 
 // Línea de ayuda centrada en cx. Con el marco P2D, cada letra de botón suelta
 // (A, B, X, Y, Z seguida de espacio, "/" o ":") se dibuja con el icono del
 // botón del juego; el resto del texto no cambia.
-void drawHelpLine(int cx, int y, const char* text, Colour c, int maxWidth = 570) {
+void drawHelpLine(int cx, int y, const char* text, Colour c, int maxWidth = 570, PcHelpHint* hints = nullptr, int* hintCount = nullptr, int hintMax = 0) {
+    if (hintCount) *hintCount = 0;
     if (!pc_settings_p2d_active()) {
         drawTextOutline(cx - menuTextWidth(text) / 2, y, "%s", c, Colour(8, 12, 28, 255), text);
         return;
@@ -3401,15 +3513,30 @@ void drawHelpLine(int cx, int y, const char* text, Colour c, int maxWidth = 570)
     }
     int x = cx - total / 2;
     n = 0;
+    // Each button glyph and the label after it is one hint that a click can press.
+    int hintAt = -1;
+    auto closeHint = [&](int endX) {
+        if (hintAt >= 0) hints[hintAt].x1 = float(endX) + 4.0f;
+    };
     for (const char* p = text;; ++p) {
         if (*p == '\0' || isButton(p)) {
             chunk[n] = '\0';
             if (n) {
                 pc_settings_p2d_text_styled(x, y, chunk, c, c, fw, fh, false);
+                int shown = n;
+                while (shown > 0 && chunk[shown - 1] == ' ') --shown;
+                char trimmed[256];
+                std::snprintf(trimmed, sizeof(trimmed), "%.*s", shown, chunk);
+                closeHint(x + pc_settings_p2d_text_width(trimmed, fw));
                 x += pc_settings_p2d_text_width(chunk, fw);
             }
             n = 0;
             if (*p == '\0') break;
+            hintAt = -1;
+            if (hints && hintCount && *hintCount < hintMax) {
+                hintAt = (*hintCount)++;
+                hints[hintAt] = { *p, float(x) - 4.0f, float(y) - 4.0f, float(x + icon) + 4.0f, float(y + fh) + 4.0f };
+            }
             if (!pc_settings_p2d_button(x, y + (fh - icon) / 2 - 1, icon, *p)) {
                 const char letter[2] = { *p, '\0' };
                 pc_settings_p2d_text(x + (icon - pc_settings_p2d_text_width(letter, fw)) / 2, y, letter, c, fw, fh);
@@ -3817,6 +3944,11 @@ void pc_settings_touch_tap(float x, float y) {
     sTouchTapX = x;
     sTouchTapY = y;
     sTouchTapPending = true;
+}
+
+bool pc_settings_prompt_active(void) {
+    return pc_newgame_prompt_active() || pc_playercount_prompt_active() || pc_devassign_prompt_active()
+        || pc_captain_prompt_active() || pc_captain_select_active();
 }
 
 // El launcher deja Load/Textures/.activate al descargar un pack: se
@@ -4875,6 +5007,9 @@ const int kNgBoxW     = 220;
 const int kNgBoxH     = 40;
 const int kNgRowCount = 2;
 const int kNgStartRow = kNgRowCount;
+// Footer hints ("A: select", "B: back") from the last draw, in screen pixels.
+PcHelpHint sNgHints[4];
+int        sNgHintCount = 0;
 int ngRowY(int panelY, int row) { return panelY + 84 + row * 80; }
 int ngBoxX(int panelX, int i) { return panelX + 50 + i * (kNgBoxW + 20); }
 int ngStartX(int panelX) { return panelX + kNgPanelW / 2 - kNgBoxW / 2; }
@@ -4939,7 +5074,6 @@ void ngrScreen(int* w, int* h)
 
 // Código compartido (semilla + ajustes): campo de texto libre, como en Pikmin 1.
 bool sNgrShareEditing = false;
-bool sNgrTextWasOn    = false;
 char sNgrShareEdit[32];
 int  sNgrShareLen = 0;
 
@@ -4959,15 +5093,15 @@ void ngrShareBegin()
     sNgrShareEdit[0] = '\0';
     sNgrShareEditing = true;
     sNgrMessage[0]   = '\0';
-    // En Android abre el teclado virtual; se deja como estaba al salir.
-    sNgrTextWasOn = SDL_IsTextInputActive() == SDL_TRUE;
-    if (!sNgrTextWasOn) SDL_StartTextInput();
+    // En Android abre el teclado virtual. El juego lo apaga en cada frame
+    // salvo cuando un campo lo pide, para que macOS no muestre el acento.
+    pc_window_set_text_input_wanted(true);
 }
 
 void ngrShareEnd()
 {
     sNgrShareEditing = false;
-    if (!sNgrTextWasOn) SDL_StopTextInput();
+    pc_window_set_text_input_wanted(false);
 }
 
 void ngrShareType(char c)
@@ -5384,33 +5518,67 @@ void pcNewGamePromptInput()
     accept |= (sTouchFrameButtons & PAD_BUTTON_A) != 0;
     cancel |= (sTouchFrameButtons & PAD_BUTTON_B) != 0;
 
-    if (sTouchTapPending) {
-        sTouchTapPending = false;
+    // Where a point lands: an option box (row, col) or the Start button (col 0).
+    auto ngHit = [](float x, float y, int* row, int* col) {
         int sw, sh;
         ngScreen(&sw, &sh);
-        const float x = sTouchTapX * sw;
-        const float y = sTouchTapY * sh;
         const int panelX = sw / 2 - kNgPanelW / 2;
         const int panelY = sh / 2 - kNgPanelH / 2;
-        // Un toque elige la opción; el de Start empieza.
-        for (int row = 0; row < kNgRowCount; ++row) {
-            const float optY = float(ngRowY(panelY, row));
+        for (int r = 0; r < kNgRowCount; ++r) {
+            const float optY = float(ngRowY(panelY, r));
             for (int i = 0; i < 2; ++i) {
                 const float boxX = float(ngBoxX(panelX, i));
                 if (x >= boxX && x <= boxX + kNgBoxW && y >= optY - 8.0f && y <= optY + kNgBoxH + 8.0f) {
-                    sNewGamePromptRow = row;
-                    sNewGamePromptCol = i;
-                    ngSetRowValue(row, i);
+                    *row = r;
+                    *col = i;
+                    return true;
                 }
             }
         }
         const float startY = float(ngRowY(panelY, kNgStartRow));
         const float startX = float(ngStartX(panelX));
         if (x >= startX && x <= startX + kNgBoxW && y >= startY - 8.0f && y <= startY + kNgBoxH + 8.0f) {
-            sNewGamePromptRow = kNgStartRow;
-            accept            = true;
+            *row = kNgStartRow;
+            *col = 0;
+            return true;
+        }
+        return false;
+    };
+    int sw = 0, sh = 0;
+    ngScreen(&sw, &sh);
+    if (sTouchTapPending) {
+        sTouchTapPending = false;
+        // A tap on a footer hint presses that button.
+        const char hint = pc_help_hint_at(sNgHints, sNgHintCount, sTouchTapX * sw, sTouchTapY * sh);
+        if (hint == 'A') accept = true;
+        else if (hint == 'B') cancel = true;
+        // Un toque elige la opción; el de Start empieza.
+        int row = 0, col = 0;
+        if (hint == 0 && ngHit(sTouchTapX * sw, sTouchTapY * sh, &row, &col)) {
+            sNewGamePromptRow = row;
+            if (row == kNgStartRow) {
+                accept = true;
+            } else {
+                sNewGamePromptCol = col;
+                ngSetRowValue(row, col);
+            }
         }
     }
+#if PIKI_PC_MENU_TAP
+    {
+        // Mouse hover: the cursor follows the pointer and the hand shows over a box.
+        float hx = 0.0f, hy = 0.0f;
+        int row = 0, col = 0;
+        const bool hasPointer = pc_menu_hover(&hx, &hy);
+        const bool overHint   = hasPointer && pc_help_hint_at(sNgHints, sNgHintCount, hx * sw, hy * sh) != 0;
+        const bool over       = hasPointer && ngHit(hx * sw, hy * sh, &row, &col);
+        pc_menu_set_hand(over || overHint);
+        if (over && (row != sNewGamePromptRow || col != sNewGamePromptCol)) {
+            sNewGamePromptRow = row;
+            sNewGamePromptCol = col;
+        }
+    }
+#endif
 
     SDL_GameController* ctl = pc_window_get_controller();
     if (ctl) {
@@ -5595,7 +5763,8 @@ void pc_newgame_prompt_draw(void)
         p = end ? end + 1 : p + std::strlen(p);
     }
 
-    drawHelpLine(panelX + panelW / 2, panelY + panelH - 46, "Arrows: move    A: select    B: back", dim, panelW - 60);
+    drawHelpLine(panelX + panelW / 2, panelY + panelH - 46, "Arrows: move    A: select    B: back", dim, panelW - 60,
+                 sNgHints, &sNgHintCount, int(sizeof(sNgHints) / sizeof(sNgHints[0])));
 }
 
 // ─── Randomizer: código de la partida en la pausa (PLAN_RANDOMIZER.md §11.4) ───
@@ -5739,8 +5908,10 @@ void pcDevAssignPromptInput()
         const int player = sDevAssignStep == COOPASSIGN_WaitP1 ? 0 : 1;
         int kind = PC_INPUT_DEV_NONE, id = -1;
         bool pressed = pc_window_take_button_press(&kind, &id);
-#if PIKI_PC_TOUCH
-        // Táctil: un toque vale como "P1 = pantalla" (va al pad 0). P2 necesita un mando.
+#if PIKI_PC_MENU_TAP
+        // Touch or mouse: a tap counts as "P1 = this screen" (a click is the keyboard
+        // and mouse). Player 2 needs another device, so a tap does not count for P2.
+        pc_menu_plate(PAD_BUTTON_B, "B Back");
         if (sTouchTapPending) {
             sTouchTapPending = false;
             if (player == 0 && !pressed) {
@@ -5780,6 +5951,12 @@ void pcDevAssignPromptInput()
 
     // Confirmación: con teclado y con los dos mandos. Los flancos van por
     // acción, no por mando: se combina el estado de los dos y se detecta una vez.
+#if PIKI_PC_MENU_TAP
+    pc_menu_plate(PAD_BUTTON_B, "B Back");
+    pc_menu_plate(PAD_BUTTON_A, "A OK");
+    pc_menu_plate(PAD_BUTTON_RIGHT, "Right");
+    pc_menu_plate(PAD_BUTTON_LEFT, "Left");
+#endif
     bool left   = keyWentDown(SDL_SCANCODE_LEFT)  || keyWentDown(SDL_SCANCODE_A);
     bool right  = keyWentDown(SDL_SCANCODE_RIGHT) || keyWentDown(SDL_SCANCODE_D);
     bool accept = menuOkKey();
@@ -5892,7 +6069,7 @@ int  sCapSelChoice[2] = { PC_P2_CHAR_OLIMAR, -1 }; // -1 = original (solo capit�
 bool sCsCoop        = false;
 int  sCsCursor[2]   = { 0, 0 };
 bool sCsReady[2]    = { false, false };
-enum { CS_Left, CS_Right, CS_Up, CS_Down, CS_A, CS_B, CS_Start, CS_InputCount };
+enum { CS_Left, CS_Right, CS_Up, CS_Down, CS_A, CS_B, CS_Start, CS_PagePrev, CS_PageNext, CS_InputCount };
 bool sCsHeld[2][CS_InputCount];
 
 const int kCsPanelW = 636;
@@ -5912,11 +6089,54 @@ const int kCsStartH = 38;
 const Colour kCsRed(235, 70, 60, 255);
 const Colour kCsBlue(70, 130, 245, 255);
 
-int csCardIndex(int character) { return character < 0 ? PC_P2_CHAR_LOUIE : character; }
+// Tarjetas: las 9 de serie y después los personajes del creador de modelos
+// (pc_p2_selector_*), en páginas de 9 como el selector de Pikmin 1. Las
+// páginas se pasan con LB/RB, Q/E o las flechas de debajo de la rejilla.
+const int kCsPerPage = kCsCols * 3;
+int sCsPage = 0;
+int csCount() { return pc_p2_selector_count(); }
+int csPages() { return (csCount() + kCsPerPage - 1) / kCsPerPage; }
+int csPageCount(int page) { return std::min(kCsPerPage, csCount() - page * kCsPerPage); }
+bool csVisible(int card) { return card >= 0 && card < csCount() && card / kCsPerPage == sCsPage; }
+// La página de la tarjeta.
+void csShow(int card) { sCsPage = std::max(0, std::min(card / kCsPerPage, csPages() - 1)); }
+// Mueve un cursor por la rejilla de su página. Abajo desde la última fila: toStart.
+void csMove(int& card, int dx, int dy, bool* toStart)
+{
+    csShow(card);
+    const int inPage = csPageCount(sCsPage), rows = (inPage + kCsCols - 1) / kCsCols;
+    const int slot   = card - sCsPage * kCsPerPage;
+    int row = slot / kCsCols, col = slot % kCsCols;
+    if (dx) {
+        const int rowLen = std::min(kCsCols, inPage - row * kCsCols);
+        col              = (col + dx + rowLen) % rowLen;
+    }
+    if (dy < 0 && row > 0) row--;
+    if (dy > 0) {
+        if (row + 1 < rows) row++;
+        else if (toStart) *toStart = true;
+    }
+    card = sCsPage * kCsPerPage + std::min(row * kCsCols + col, inPage - 1);
+}
+// Página siguiente o anterior (da la vuelta); el cursor pasa a la misma casilla
+// de la página nueva (o a la última si es más corta). false con una sola página.
+bool csTurnPage(int* cursor, int dir)
+{
+    const int pages = csPages();
+    if (pages <= 1) return false;
+    const int slot = cursor ? *cursor % kCsPerPage : 0;
+    sCsPage        = (sCsPage + dir + pages) % pages;
+    if (cursor) *cursor = sCsPage * kCsPerPage + std::min(slot, csPageCount(sCsPage) - 1);
+    return true;
+}
+bool csValid(int character) { return (character >= -1 && character < PC_P2_CHAR_COUNT) || pc_p2_character_is_custom(character); }
+
+int csCardIndex(int character) { return character < 0 ? PC_P2_CHAR_LOUIE : pc_p2_selector_card(character); }
 // El original del capitán 2 (-1: Louie, o el Presidente con la deuda pagada)
 // se marca en la tarjeta de Louie y se conserva mientras no se elija otra.
-bool csCardChosen(int captain, int character)
+bool csCardChosen(int captain, int card)
 {
+    const int character = pc_p2_selector_character(card);
     return character == sCapSelChoice[captain] || (sCapSelChoice[captain] < 0 && character == PC_P2_CHAR_LOUIE);
 }
 
@@ -5925,11 +6145,14 @@ int csSideX(int panelX, int captain) { return csLeft(panelX) + captain * (kCsSid
 int csGridX(int panelX) { return csLeft(panelX) + kCsSideW + kCsSpace; }
 int csTop(int panelY) { return panelY + 70; }
 int csCardX(int panelX, int index) { return csGridX(panelX) + (index % kCsCols) * (kCsCardW + kCsGap); }
-int csCardY(int panelY, int index) { return csTop(panelY) + (index / kCsCols) * (kCsCardH + kCsGap); }
+int csCardY(int panelY, int index) { return csTop(panelY) + (index % kCsPerPage / kCsCols) * (kCsCardH + kCsGap); }
 int csStartX(int panelX) { return panelX + kCsPanelW / 2 - kCsStartW / 2; }
 int csStartY(int panelY) { return csTop(panelY) + kCsGridH + 14; }
+// Flechas de página, debajo de las esquinas de la rejilla (a los lados de Start).
+const int kCsArrowW = 30;
+int csArrowX(int panelX, int dir) { return dir < 0 ? csGridX(panelX) : csGridX(panelX) + kCsGridW - kCsArrowW; }
 
-enum { CS_HIT_NONE = 0, CS_HIT_CARD, CS_HIT_SIDE, CS_HIT_START };
+enum { CS_HIT_NONE = 0, CS_HIT_CARD, CS_HIT_SIDE, CS_HIT_START, CS_HIT_PAGE };
 
 // Same hit test as a touch, from a 0-1 window position.
 int csPointerHit(float nx, float ny, int* which)
@@ -5944,7 +6167,8 @@ int csPointerHit(float nx, float ny, int* which)
         x = (nx - (0.5f - uiWidth * 0.5f)) / uiWidth * float(sw);
     const int panelX = sw / 2 - kCsPanelW / 2;
     const int panelY = sh / 2 - kCsPanelH / 2;
-    for (int i = 0; i < PC_P2_CHAR_COUNT; ++i) {
+    for (int i = 0; i < csCount(); ++i) {
+        if (!csVisible(i)) continue;
         const float cx = float(csCardX(panelX, i)), cy = float(csCardY(panelY, i));
         if (x >= cx && x <= cx + kCsCardW && y >= cy && y <= cy + kCsCardH) {
             *which = i;
@@ -5958,24 +6182,29 @@ int csPointerHit(float nx, float ny, int* which)
             return CS_HIT_SIDE;
         }
     }
+    if (csPages() > 1) {
+        for (int dir = -1; dir <= 1; dir += 2) {
+            const float ax = float(csArrowX(panelX, dir)), ay = float(csStartY(panelY));
+            if (x >= ax && x <= ax + kCsArrowW && y >= ay && y <= ay + kCsStartH) {
+                *which = dir;
+                return CS_HIT_PAGE;
+            }
+        }
+    }
     const float sx = float(csStartX(panelX)), sy = float(csStartY(panelY));
     if (x >= sx && x <= sx + kCsStartW && y >= sy && y <= sy + kCsStartH)
         return CS_HIT_START;
     return CS_HIT_NONE;
 }
 
-const char* csShortName(int character)
+const char* csShortName(int card)
 {
     static const char* const kNames[PC_P2_CHAR_COUNT] = { "Olimar", "Louie", "Pres.", "Red", "Yellow", "Blue", "Purple", "White", "Bulbmin" };
-    return kNames[csCardIndex(character)];
+    const int character = pc_p2_selector_character(card);
+    return pc_p2_character_is_custom(character) ? pc_p2_character_name(character) : kNames[pc_p2_character_base(character)];
 }
 
-const char* csLongName(int character)
-{
-    static const char* const kNames[PC_P2_CHAR_COUNT] = { "Olimar", "Louie", "President", "Red Pikmin", "Yellow Pikmin",
-                                                          "Blue Pikmin", "Purple Pikmin", "White Pikmin", "Bulbmin" };
-    return kNames[csCardIndex(character)];
-}
+const char* csLongName(int character) { return pc_p2_character_name(character < 0 ? PC_P2_CHAR_LOUIE : character); }
 
 // Personaje que verá de verdad el capitán (Original del capitán 2 es Louie
 // o el Presidente; para la vista previa basta con Louie).
@@ -6021,12 +6250,13 @@ void csSetActive(int captain)
 {
     sCapSelActive = captain;
     sCapSelIndex  = csCardIndex(sCapSelChoice[captain]);
+    csShow(sCapSelIndex);
 }
 
 // A sobre una tarjeta: es del capitán activo y la burbuja pasa al otro.
 void csAssign(int index)
 {
-    if (!csCardChosen(sCapSelActive, index)) sCapSelChoice[sCapSelActive] = index;
+    if (!csCardChosen(sCapSelActive, index)) sCapSelChoice[sCapSelActive] = pc_p2_selector_character(index);
     csSetActive(1 - sCapSelActive);
 }
 
@@ -6043,6 +6273,8 @@ void csCoopPressed(int player, bool pressed[CS_InputCount])
         pressed[CS_A]     = menuOkKey();
         pressed[CS_B]     = menuCancelKey();
         pressed[CS_Start] = keyWentDown(SDL_SCANCODE_TAB);
+        pressed[CS_PagePrev] = keyWentDown(SDL_SCANCODE_Q);
+        pressed[CS_PageNext] = keyWentDown(SDL_SCANCODE_E);
     }
     SDL_GameController* ctl = player == 0 ? pc_window_get_controller() : pc_window_get_controller_p2();
     bool held[CS_InputCount] = {};
@@ -6054,6 +6286,8 @@ void csCoopPressed(int player, bool pressed[CS_InputCount])
         held[CS_A]     = pc_window_gamepad_bind_held(ctl, pc_window_get_gamepad_binding(PC_KEY_ACT_A));
         held[CS_B]     = pc_window_gamepad_bind_held(ctl, pc_window_get_gamepad_binding(PC_KEY_ACT_B));
         held[CS_Start] = SDL_GameControllerGetButton(ctl, SDL_CONTROLLER_BUTTON_START);
+        held[CS_PagePrev] = SDL_GameControllerGetButton(ctl, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+        held[CS_PageNext] = SDL_GameControllerGetButton(ctl, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
     }
     for (int i = 0; i < CS_InputCount; i++) {
         if (held[i] && !sCsHeld[player][i]) pressed[i] = true;
@@ -6061,12 +6295,40 @@ void csCoopPressed(int player, bool pressed[CS_InputCount])
     }
 }
 
+// Mouse hover over the Captains screen: a card moves `cursor` to it, Start
+// reports onStart, and the hand cursor shows over every clickable part.
+// Applies only when the pointer enters a new target, so keys and pad still move
+// the cursor while the mouse rests. sCsHovered tells whether a card was entered.
+bool sCsHovered = false;
+void csHover(bool* onStart, int* cursor)
+{
+    static int sLast = -1;
+    sCsHovered = false;
+    if (onStart) *onStart = false;
+#if PIKI_PC_MENU_TAP
+    float hx = 0.0f, hy = 0.0f;
+    int which = 0, hit = CS_HIT_NONE;
+    if (pc_menu_hover(&hx, &hy)) hit = csPointerHit(hx, hy, &which);
+    pc_menu_set_hand(hit != CS_HIT_NONE);
+    const int key = hit == CS_HIT_CARD ? which : hit == CS_HIT_START ? 100 : -1;
+    if (key != sLast) {
+        sLast = key;
+        if (hit == CS_HIT_CARD && cursor) {
+            *cursor    = which;
+            sCsHovered = true;
+        } else if (hit == CS_HIT_START && onStart) {
+            *onStart = true;
+        }
+    }
+#else
+    (void)cursor;
+#endif
+}
+
 void csCoopStart()
 {
-    sConfig.p2Captain1 = sCapSelChoice[0];
-    sConfig.p2Captain2 = sCapSelChoice[1];
-    pc_p2_captain_set_choice(0, sCapSelChoice[0]);
-    pc_p2_captain_set_choice(1, sCapSelChoice[1]);
+    p2StoreCaptain(0, sCapSelChoice[0]);
+    p2StoreCaptain(1, sCapSelChoice[1]);
     saveConfig();
     sCapSelResult = PC_CAPSEL_START;
     sCapSelOpen   = false;
@@ -6074,15 +6336,24 @@ void csCoopStart()
 
 void pcCaptainSelectCoopInput()
 {
-    sTouchTapPending = false;
-    if (menuAcceptClick()) {
+    const int owner = pc_window_get_keyboard_owner() == 1 ? 1 : 0;
+    {
         float nx = 0.0f, ny = 0.0f;
-        int which = 0;
-        if (menuMouseNorm(&nx, &ny) && csPointerHit(nx, ny, &which) == CS_HIT_CARD) {
-            const int owner = pc_window_get_keyboard_owner() == 1 ? 1 : 0;
-            sCsCursor[owner] = which;
+        bool clicked = false;
+        if (sTouchTapPending) {
+            sTouchTapPending = false;
+            nx = sTouchTapX;
+            ny = sTouchTapY;
+            clicked = true;
+        } else if (menuAcceptClick()) {
+            clicked = menuMouseNorm(&nx, &ny);
         }
+        int which = 0;
+        const int hit = clicked ? csPointerHit(nx, ny, &which) : CS_HIT_NONE;
+        if (hit == CS_HIT_CARD) sCsCursor[owner] = which;
+        if (hit == CS_HIT_PAGE) csTurnPage(sCsReady[owner] ? nullptr : &sCsCursor[owner], which);
     }
+    csHover(nullptr, sCsReady[owner] ? nullptr : &sCsCursor[owner]);
     bool pressed[2][CS_InputCount];
     for (int p = 0; p < 2; p++) csCoopPressed(p, pressed[p]);
     const bool bothReady = sCsReady[0] && sCsReady[1];
@@ -6102,15 +6373,15 @@ void pcCaptainSelectCoopInput()
             }
             continue;
         }
+        if (in[CS_PagePrev] || in[CS_PageNext]) csTurnPage(sCsReady[p] ? nullptr : &sCsCursor[p], in[CS_PageNext] ? 1 : -1);
         if (sCsReady[p]) continue;
-        int& cursor   = sCsCursor[p];
-        const int row = cursor / kCsCols, col = cursor % kCsCols;
-        if (in[CS_Left]) cursor = row * kCsCols + (col + kCsCols - 1) % kCsCols;
-        if (in[CS_Right]) cursor = row * kCsCols + (col + 1) % kCsCols;
-        if (in[CS_Up] && row > 0) cursor -= kCsCols;
-        if (in[CS_Down] && row < 2) cursor += kCsCols;
+        int& cursor = sCsCursor[p];
+        if (in[CS_Left]) csMove(cursor, -1, 0, nullptr);
+        if (in[CS_Right]) csMove(cursor, 1, 0, nullptr);
+        if (in[CS_Up]) csMove(cursor, 0, -1, nullptr);
+        if (in[CS_Down]) csMove(cursor, 0, 1, nullptr);
         if (in[CS_A] || in[CS_Start]) {
-            if (!csCardChosen(p, cursor)) sCapSelChoice[p] = cursor;
+            if (!csCardChosen(p, cursor)) sCapSelChoice[p] = pc_p2_selector_character(cursor);
             sCsReady[p] = true;
         }
     }
@@ -6169,11 +6440,13 @@ void pcCaptainSelectInput()
         const int panelY = sh / 2 - kCsPanelH / 2;
         // Un toque en una tarjeta la asigna al capitán activo; en un panel de
         // capitán, ese pasa a ser el activo; el de Start empieza.
-        for (int i = 0; i < PC_P2_CHAR_COUNT; ++i) {
+        for (int i = 0; i < csCount(); ++i) {
+            if (!csVisible(i)) continue;
             const float cx = float(csCardX(panelX, i)), cy = float(csCardY(panelY, i));
             if (x >= cx && x <= cx + kCsCardW && y >= cy && y <= cy + kCsCardH) {
                 sCapSelStart = false;
                 csAssign(i);
+                break;
             }
         }
         for (int captain = 0; captain < 2; ++captain) {
@@ -6181,6 +6454,13 @@ void pcCaptainSelectInput()
             if (x >= px && x <= px + kCsSideW && y >= py && y <= py + kCsSideH) {
                 sCapSelStart = false;
                 csSetActive(captain);
+            }
+        }
+        for (int dir = -1; dir <= 1 && csPages() > 1; dir += 2) {
+            const float ax = float(csArrowX(panelX, dir)), ay = float(csStartY(panelY));
+            if (x >= ax && x <= ax + kCsArrowW && y >= ay && y <= ay + kCsStartH) {
+                sCapSelStart = false;
+                csTurnPage(&sCapSelIndex, dir);
             }
         }
         const float sx = float(csStartX(panelX)), sy = float(csStartY(panelY));
@@ -6212,26 +6492,33 @@ void pcCaptainSelectInput()
     sLWasHeld     = lHeld;
     sRWasHeld     = rHeld;
 
+    // L/R y Q/E: con más de una página, la pasan (como en Pikmin 1); si no,
+    // cambian de capitán.
     if (prevCaptain || nextCaptain) {
         sCapSelStart = false;
-        csSetActive(prevCaptain ? 0 : 1);
+        if (!csTurnPage(&sCapSelIndex, nextCaptain ? 1 : -1)) csSetActive(prevCaptain ? 0 : 1);
     }
 
     if (sCapSelStart) {
         if (up) {
-            // A la fila de abajo, en la columna de la tarjeta que tenía el foco.
-            sCapSelStart = false;
-            sCapSelIndex = 2 * kCsCols + sCapSelIndex % kCsCols;
+            // A la última fila que se ve, en la columna de la tarjeta que tenía el foco.
+            sCapSelStart     = false;
+            const int inPage = csPageCount(sCsPage);
+            const int row    = (inPage - 1) / kCsCols;
+            sCapSelIndex     = sCsPage * kCsPerPage + std::min(row * kCsCols + sCapSelIndex % kCsCols, inPage - 1);
         }
     } else {
-        const int row = sCapSelIndex / kCsCols, col = sCapSelIndex % kCsCols;
-        if (left)  sCapSelIndex = row * kCsCols + (col + kCsCols - 1) % kCsCols;
-        if (right) sCapSelIndex = row * kCsCols + (col + 1) % kCsCols;
-        if (up && row > 0) sCapSelIndex -= kCsCols;
-        if (down) {
-            if (row < 2) sCapSelIndex += kCsCols;
-            else sCapSelStart = true;
-        }
+        if (left) csMove(sCapSelIndex, -1, 0, nullptr);
+        if (right) csMove(sCapSelIndex, 1, 0, nullptr);
+        if (up) csMove(sCapSelIndex, 0, -1, nullptr);
+        if (down) csMove(sCapSelIndex, 0, 1, &sCapSelStart);
+    }
+
+    {
+        bool onStart = false;
+        csHover(&onStart, &sCapSelIndex);
+        if (onStart) sCapSelStart = true;
+        else if (sCsHovered) sCapSelStart = false;
     }
 
     // A click on a card assigns that card. A click on Start, or on empty
@@ -6247,6 +6534,9 @@ void pcCaptainSelectInput()
         } else if (hit == CS_HIT_SIDE) {
             sCapSelStart = false;
             csSetActive(which);
+        } else if (hit == CS_HIT_PAGE) {
+            sCapSelStart = false;
+            csTurnPage(&sCapSelIndex, which);
         } else if (hit == CS_HIT_START) {
             sCapSelStart = true;
             accept = true;
@@ -6258,10 +6548,8 @@ void pcCaptainSelectInput()
     if (accept && !sCapSelStart) {
         csAssign(sCapSelIndex);
     } else if (accept || start) {
-        sConfig.p2Captain1 = sCapSelChoice[0];
-        sConfig.p2Captain2 = sCapSelChoice[1];
-        pc_p2_captain_set_choice(0, sCapSelChoice[0]);
-        pc_p2_captain_set_choice(1, sCapSelChoice[1]);
+        p2StoreCaptain(0, sCapSelChoice[0]);
+        p2StoreCaptain(1, sCapSelChoice[1]);
         saveConfig();
         sCapSelResult = PC_CAPSEL_START;
         sCapSelOpen   = false;
@@ -6277,8 +6565,12 @@ void pc_captain_select_open(void)
     sCapSelOpen      = true;
     sCapSelArmed     = false;
     sCapSelResult    = PC_CAPSEL_PENDING;
-    sCapSelChoice[0] = sConfig.p2Captain1 >= 0 && sConfig.p2Captain1 < PC_P2_CHAR_COUNT ? sConfig.p2Captain1 : PC_P2_CHAR_OLIMAR;
-    sCapSelChoice[1] = sConfig.p2Captain2 >= -1 && sConfig.p2Captain2 < PC_P2_CHAR_COUNT ? sConfig.p2Captain2 : -1;
+    pc_p2_custom_characters_scan(); // los instalados desde la última vez
+    sCsPage          = 0;
+    sCapSelChoice[0] = p2SavedCaptain(0);
+    sCapSelChoice[1] = p2SavedCaptain(1);
+    if (!csValid(sCapSelChoice[0]) || sCapSelChoice[0] < 0) sCapSelChoice[0] = PC_P2_CHAR_OLIMAR;
+    if (!csValid(sCapSelChoice[1])) sCapSelChoice[1] = -1;
     // El cursor empieza sobre Start: lo normal es repetir la última elección.
     sCapSelStart     = true;
     csSetActive(0);
@@ -6290,7 +6582,10 @@ void pc_captain_select_open(void)
         sCsReady[p]  = false;
         for (int i = 0; i < CS_InputCount; i++) sCsHeld[p][i] = true;
     }
-    if (sCsCoop) sCapSelStart = false;
+    if (sCsCoop) {
+        sCapSelStart = false;
+        csShow(sCsCursor[0]); // la página del cursor del jugador 1
+    }
     sCsCardCount     = 0;
     pc_menu_edge_reset();
 }
@@ -6365,7 +6660,8 @@ void pc_captain_select_draw(void)
     }
 
     // Rejilla: el fondo de la tarjeta elegida, rojo (1), azul (2) o morado (los dos).
-    for (int i = 0; i < PC_P2_CHAR_COUNT; ++i) {
+    for (int i = 0; i < csCount(); ++i) {
+        if (!csVisible(i)) continue;
         const bool by1 = csCardChosen(0, i), by2 = csCardChosen(1, i);
         const int cx = csCardX(panelX, i), cy = csCardY(panelY, i);
         if (atlas) {
@@ -6391,7 +6687,7 @@ void pc_captain_select_draw(void)
         csCenteredText(cx + kCsCardW / 2, cy + kCsCardH - 22, kCsCardW - 8, csShortName(i), by1 || by2 ? white : dim, 11, 15);
         if (sCsCardCount < int(sizeof(sCsCards) / sizeof(sCsCards[0]))) {
             CsCard& card = sCsCards[sCsCardCount++];
-            card.character = i;
+            card.character = pc_p2_selector_character(i);
             card.x = cx + 10, card.y = cy + 4, card.w = kCsCardW - 20, card.h = kCsCardH - 26;
             card.spin   = false;
             card.tinted = false;
@@ -6405,9 +6701,23 @@ void pc_captain_select_draw(void)
         for (int captain = 0; captain < 2; ++captain) {
             const bool moving = sCsCoop ? !sCsReady[captain] : captain == sCapSelActive && !sCapSelStart;
             const int card    = !moving ? csCardIndex(sCapSelChoice[captain]) : sCsCoop ? sCsCursor[captain] : sCapSelIndex;
+            if (!csVisible(card)) continue; // su tarjeta está fuera de las filas que se ven
             const int bx      = csCardX(panelX, card) + (captain == 0 ? 12 : kCsCardW - 12);
             pc_settings_p2d_cursor_tinted(bx, csCardY(panelY, card) + 12, moving ? 17 : 13, moving ? angle : 0.0f,
                                           captain == 0 ? kCsRed : kCsBlue);
+        }
+    }
+
+    // Páginas: el número encima de la rejilla y las flechas a los lados de Start.
+    if (csPages() > 1) {
+        char pageLabel[32];
+        snprintf(pageLabel, sizeof(pageLabel), "Page %d / %d", sCsPage + 1, csPages());
+        csCenteredText(csGridX(panelX) + kCsGridW / 2, csTop(panelY) - 15, kCsGridW, pageLabel, dim, 10, 13);
+        for (int dir = -1; dir <= 1; dir += 2) {
+            const int ax = csArrowX(panelX, dir), ay = csStartY(panelY);
+            if (atlas) pc_settings_p2d_plate(ax, ay, kCsArrowW, kCsStartH, 1);
+            else csFill(gfx, ax, ay, kCsArrowW, kCsStartH, Colour(26, 30, 48, 220));
+            f1Text(ax + kCsArrowW / 2 - f1TextW(dir < 0 ? "<" : ">", 14) / 2, ay + 9, dir < 0 ? "<" : ">", white, 14, 20);
         }
     }
 
@@ -6431,8 +6741,73 @@ void pc_captain_select_draw(void)
 #if PIKI_PC_TOUCH
                  : pc_touch_visible() ? "Tap a card: pick    Tap a captain: switch    Start: go"
 #endif
-                         : "A: pick    L/R: switch captain    Start: go    B: back",
+                         : csPages() > 1 ? "A: pick    L/R: page    Start: go    B: back"
+                                         : "A: pick    L/R: switch captain    Start: go    B: back",
                  dim, kCsPanelW - 60);
+}
+
+// Button plates (pc_menu_plate): drawn while the mouse is in use, at the bottom
+// right of the 4:3 screen, laid out right to left in the order requested.
+void pc_menu_plates_draw(void)
+{
+    PC_SETTINGS_HOST_ALLOC();
+    PcPlateRequest requests[PC_PLATE_MAX];
+    const int count = pc_plate_take_requests(requests);
+    if (count == 0 || !pc_pointer_claimed() || !pc_pointer_mouse_active()) {
+        pc_plate_set_layout(nullptr, nullptr, 0);
+        return;
+    }
+    if (!gsys || !gsys->mDGXGfx) return;
+    DGXGraphics* gfx = static_cast<DGXGraphics*>(gsys->mDGXGfx);
+    ensureFont();
+    if (!sFont) return;
+
+    int sw, sh;
+    ngScreen(&sw, &sh);
+    PcSettingsP2DFrame nativeFrame(sw, sh);
+    Matrix4f ortho;
+    gfx->setOrthogonal(ortho.mMtx, RectArea(0, 0, sw, sh));
+
+    const float window  = pc_gfx_get_window_aspect_ratio();
+    const float uiWidth = window > float(sw) / float(sh) ? (float(sw) / float(sh)) / window : 1.0f;
+    float hx = 0.0f, hy = 0.0f;
+    const bool hovering = pc_pointer_hover(&hx, &hy);
+    static Uint32 plateFeelAt = 0;
+    const Uint32 plateNow = SDL_GetTicks();
+    float plateDt = plateFeelAt ? float(plateNow - plateFeelAt) / 1000.0f : 0.016f;
+    if (plateDt < 0.0f || plateDt > 0.1f) plateDt = 0.016f;
+    plateFeelAt = plateNow;
+
+    PcPointerRect rects[PC_PLATE_MAX];
+    unsigned short pads[PC_PLATE_MAX];
+    const int h = 30, gap = 8, firstY = sh - 52, leftEdge = 40;
+    int y = firstY;
+    int right = sw - 40;
+    bool overAny = false;
+    auto blend = [](int from, int to, float t) { return int(from + (to - from) * t); };
+    for (int i = 0; i < count; ++i) {
+        const int w = 20 + int(strlen(requests[i].label)) * 9 < 52 ? 52 : 20 + int(strlen(requests[i].label)) * 9;
+        // Out of width: continue on a row above.
+        if (right - w < leftEdge) { y -= h + gap; right = sw - 40; }
+        const int x = right - w;
+        right = x - gap;
+        rects[i] = { (float(x) / sw) * uiWidth + (0.5f - uiWidth * 0.5f), float(y) / sh,
+                     (float(x + w) / sw) * uiWidth + (0.5f - uiWidth * 0.5f), float(y + h) / sh, true };
+        pads[i] = requests[i].pad;
+        const bool over = hovering && hx >= rects[i].x0 && hx <= rects[i].x1 && hy >= rects[i].y0 && hy <= rects[i].y1;
+        overAny |= over;
+        // Eased hover, and a brighter inset while the click is still showing.
+        const float feel = pc_plate_feel(requests[i].pad, over, plateDt);
+        const int inset = int(2.0f * feel + 0.5f);
+        const Colour fill(blend(26, 210, feel), blend(30, 220, feel), blend(48, 245, feel), blend(225, 255, feel));
+        gfx->setColour(fill, true);
+        gfx->setAuxColour(fill);
+        gfx->fillRectangle(RectArea(x + inset, y + inset, x + w - inset, y + h - inset));
+        ngrText(x + w / 2, y + (h - 12 * 3 / 2) / 2, requests[i].label,
+                Colour(blend(205, 255, feel), blend(239, 255, feel), 250, 255), 12, w - 12, true);
+    }
+    pc_plate_set_layout(rects, pads, count);
+    if (overAny) pc_pointer_set_hand(true);
 }
 
 void pc_captain_select_draw_3d(void)
@@ -8320,6 +8695,17 @@ void graphicsRowValue(int i, char* value, size_t n) {
         break;
     }
     case 12: snprintf(value, n, "%s", sPending.perPixelLighting ? "Smooth" : "Original"); break;
+    case 14:
+    case 15:
+    case 16:
+    case 17:
+    case 18:
+    case 19: {
+        static const int kColour[6] = { 1, 2, 0, 3, 4, 5 };
+        const char* name = pc_p2_pikmin_models_name_of(kColour[i - 14], sPending.pikminModel[kColour[i - 14]].c_str());
+        snprintf(value, n, "%s", *name ? name : "Game");
+        break;
+    }
     case 13: {
         const char* names[4] = { "Original", "Soft", "Normal", "Strong" };
         snprintf(value, n, "%s", names[(sPending.shadows >= 0 && sPending.shadows <= 3) ? sPending.shadows : 0]);
@@ -8497,6 +8883,14 @@ const GroupRow kGraphicsRows[] = {
     { SRC_GFX, 10, "Texture Packs", "Replacement textures made by the community. Install one from its zip or switch between them. Changes need a restart." },
 #if !PIKI_P2_HOST // los modelos HD son de Pikmin 1
     { SRC_GFX, 11, "HD Models", "High-detail character models. Install each one from its zip, then turn it On or Off." },
+#endif
+#if PIKI_P2_HOST // modelos del creador de modelos (Load/Pikmin)
+    { SRC_GFX, 14, "Red Pikmin Model", "Game: the original Red Pikmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
+    { SRC_GFX, 15, "Yellow Pikmin Model", "Game: the original Yellow Pikmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
+    { SRC_GFX, 16, "Blue Pikmin Model", "Game: the original Blue Pikmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
+    { SRC_GFX, 17, "Purple Pikmin Model", "Game: the original Purple Pikmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
+    { SRC_GFX, 18, "White Pikmin Model", "Game: the original White Pikmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
+    { SRC_GFX, 19, "Bulbmin Model", "Game: the original Bulbmin. Or a model made with the model maker and installed for this game. Applies from the next area." },
 #endif
 };
 

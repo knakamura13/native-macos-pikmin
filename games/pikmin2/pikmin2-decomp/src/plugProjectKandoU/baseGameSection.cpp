@@ -6,7 +6,10 @@
 #include "Game/NaviState.h"
 #ifdef PIKI_PC_PORT
 extern "C" void pc_gfx_world_done(void);
+extern "C" void pc_gfx_invalidate_resident_meshes(void);
 extern "C" int pc_record_hud_hidden(void);
+extern "C" void pc_gfx_p2_2d_widen_noclip(int on);
+extern bool gPcHudDrawn; // J2DPerspGraph.cpp
 extern "C" unsigned gPcSectionTicks;
 static unsigned gPcSectionTicksForFade() { return gPcSectionTicks; }
 #endif
@@ -1928,13 +1931,32 @@ void BaseGameSection::draw_Ogawa2D(Graphics& gfx)
 	particle2dMgr->draw(true, 0);
 	sys->mTimers->_start("2ddraw", true);
 #if defined(PIKI_PC_PORT)
+	gPcHudDrawn = false;
 	// Atajo de grabación Ctrl+1 (pc_record.h): sin HUD encima del juego.
 	if (!pc_record_hud_hidden())
 #endif
 		Screen::gGame2DMgr->draw(gfx);
 	sys->mTimers->_stop("2ddraw");
 	gfx.mPerspGraph.setPort();
+#ifdef PIKI_PC_PORT
+	// Los efectos del HUD anclado (medidor de tesoros, espráis) salen con él
+	// de la zona 4:3. Los de otras pantallas siguen recortados. Al empezar una
+	// escena el HUD desaparece antes que sus efectos: un segundo de margen.
+	static f32 hudEffectTime = 0.0f;
+	if (gPcHudDrawn) {
+		hudEffectTime = 1.0f;
+	} else if (moviePlayer && moviePlayer->isFlag(MVP_IsActive)) {
+		hudEffectTime -= sys->mDeltaTime;
+	} else {
+		hudEffectTime = 0.0f;
+	}
+	const bool hudEffects = hudEffectTime > 0.0f;
+	if (hudEffects) pc_gfx_p2_2d_widen_noclip(1);
+#endif
 	particle2dMgr->draw(false, 0);
+#ifdef PIKI_PC_PORT
+	if (hudEffects) pc_gfx_p2_2d_widen_noclip(0);
+#endif
 }
 
 /**
@@ -2513,6 +2535,9 @@ void BaseGameSection::clearHeap()
 	// sin esto Graphics seguía apuntándoles hasta el siguiente initViewports.
 	sys->mGfx->deleteViewports();
 	pc_navi_lock_reset();
+	// The models lived in that heap too. Without this the renderer's mesh
+	// buffer only grows, and once full every new model is sent each frame.
+	pc_gfx_invalidate_resident_meshes();
 #endif
 	mBackupHeap->becomeCurrentHeap();
 	JKRGetCurrentHeap()->getFreeSize();

@@ -28,8 +28,10 @@
 #include "THP/THPPlayer.h"
 #include "audio/pc_dsp_host.h"
 #include "pc_speedrun.h"
+#include "dolphin_stubs/pc_dvd_open.h"
 #include "dolphin_stubs/pc_host_readable_os.h"
 #include "pc_exit_after.h"
+#include "pc_host_alloc.h"
 
 RenderModeInfo gPcRenderInfoStore = {};
 
@@ -1397,6 +1399,7 @@ void VIWaitForRetrace()
 	pc_newgame_prompt_draw();
 	pc_devassign_prompt_draw();
 	pc_captain_select_draw();
+	pc_menu_plates_draw();
 	pc_speedrun_menu_draw();
 	pc_erased_notice_draw();
 	pc_settings_draw();
@@ -1774,25 +1777,16 @@ void DVDInit() { printf("[PC Port] DVDInit()\n"); }
 // STL path helpers must not allocate from the game's tiny DVD/ARAM worker
 // heaps (operator new routes through JKRHeap::sCurrentHeap). The earlier
 // version cleared the *global* sCurrentHeap from the DVD thread, racing the
-// main thread's becomeCurrentHeap(). This is a thread-local flag that
-// operator new consults instead (JKRHeap.cpp, pc_host_alloc_active()).
-struct PcHostAllocScope {
-	bool mPrev;
-	PcHostAllocScope()
-	    : mPrev(pc_host_alloc_active())
-	{
-		pc_host_alloc_set(true);
-	}
-	~PcHostAllocScope() { pc_host_alloc_set(mPrev); }
-};
+// main thread's becomeCurrentHeap(). PcHostAllocScope sets a thread-local flag
+// that operator new consults instead (JKRHeap.cpp, pc_host_alloc_active()).
 
 BOOL DVDOpen(char* filename, DVDFileInfo* fileInfo)
 {
 	PcHostAllocScope hostAlloc;
 	std::string path = dvd_path(filename);
-	FILE* f          = fopen(path.c_str(), "rb");
+	FILE* f          = pc_dvd_fopen(path.c_str());
 	if (!f) {
-		printf("[PC Port] DVDOpen(\"%s\") failed (%s)\n", filename, path.c_str());
+		printf("[PC Port] DVDOpen(\"%s\") failed (%s): %s\n", filename, path.c_str(), strerror(errno));
 		return FALSE;
 	}
 	fseek(f, 0, SEEK_END);
@@ -1821,9 +1815,11 @@ BOOL DVDFastOpen(s32 entryNum, DVDFileInfo* fileInfo)
 			return FALSE;
 		path = sDvdEntries[entryNum];
 	}
-	FILE* f = fopen(path.c_str(), "rb");
-	if (!f)
+	FILE* f = pc_dvd_fopen(path.c_str());
+	if (!f) {
+		printf("[PC Port] DVDFastOpen(%s) failed: %s\n", path.c_str(), strerror(errno));
 		return FALSE;
+	}
 	fseek(f, 0, SEEK_END);
 	fileInfo->length    = (u32)ftell(f);
 	fileInfo->startAddr = pc_dvd_start_addr(entryNum);
@@ -1854,6 +1850,13 @@ static s32 pc_dvd_read_locked(DVDFileInfo* fileInfo, void* addr, s32 length, s32
 	FILE* f = it->second;
 	fseek(f, offset, SEEK_SET);
 	s32 read_bytes = (s32)fread(addr, 1, (size_t)length, f);
+	if (ferror(f)) { // a disk error, not the end of the file
+		const char* reason = strerror(errno);
+		const char* path   = sDvdEntries[fileInfo->startAddr / 0x8000u - 1].c_str();
+		printf("[PC Port] DVDRead(%s) failed at %d: %s\n", path, (int)offset, reason);
+		pc_dvd_note_failure(path, reason);
+		clearerr(f);
+	}
 	// Same as Open Nectar: GC DVD reads are rounded; pad short reads instead of
 	// returning a short count (JKRDvdRipper retries / asserts on failures).
 	if (read_bytes < length)

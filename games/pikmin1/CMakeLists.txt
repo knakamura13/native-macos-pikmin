@@ -1223,6 +1223,18 @@ if(ANDROID AND NOT TARGET nectar_launcher)
     add_library(nectar_launcher SHARED
         pc_port/launcher/launcher_android_main.cpp
         pc_port/launcher/launcher_gui.cpp
+        # Botón Content (mapas, campañas y personajes), como en escritorio.
+        pc_port/launcher/content_manager.cpp
+        pc_port/launcher/content_dialog.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/map_json.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/i18n.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/campaign.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/pack.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/charpack.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mod.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/gen.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/image.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mesh_mod.cpp
         pc_port/launcher/version_label.cpp
         pc_port/launcher/install_directory.cpp
         pc_port/launcher/install_note_layout.cpp
@@ -1247,7 +1259,9 @@ if(ANDROID AND NOT TARGET nectar_launcher)
         ${PC_PORT_DIR}
         "${LAUNCHER_EMBED_DIR}"
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
-        ${SDL2_INCLUDE_DIRS})
+        ${SDL2_INCLUDE_DIRS}
+        ${NECTAR_LIBS_DIR}/nectar_assets/include ${NECTAR_LIBS_DIR}/nectar_assets/src
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/include ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/include)
     set(OPEN_NECTAR_VERSION "1.3" CACHE STRING "Open Nectar version of this build (GitHub release tag)")
     target_compile_definitions(nectar_launcher PRIVATE OPEN_NECTAR_VERSION="${OPEN_NECTAR_VERSION}")
     target_compile_options(nectar_launcher PRIVATE ${NATIVE_COMPILE_OPTIONS})
@@ -1303,6 +1317,17 @@ if(PIKMIN_BUILD_LAUNCHER)
     add_executable(pikmin_launcher
         pc_port/launcher/launcher_main.cpp
         pc_port/launcher/launcher_gui.cpp
+        # Botón Content: mapas, campañas y personajes de cada juego.
+        pc_port/launcher/content_manager.cpp
+        pc_port/launcher/content_dialog.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/map_json.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/i18n.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/campaign.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/pack.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mod.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/gen.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/image.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mesh_mod.cpp
         pc_port/launcher/version_label.cpp
         pc_port/launcher/hd_model_downloads.cpp
         pc_port/launcher/install_directory.cpp
@@ -1332,7 +1357,8 @@ if(PIKMIN_BUILD_LAUNCHER)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
     target_link_libraries(pikmin_launcher PRIVATE launcher_imgui)
     # Instalar personajes (.nectarchar) con charpack, como el juego y el creador.
-    target_include_directories(pikmin_launcher PRIVATE ${NECTAR_LIBS_DIR}/nectar_assets/include)
+    target_include_directories(pikmin_launcher PRIVATE ${NECTAR_LIBS_DIR}/nectar_assets/include ${NECTAR_LIBS_DIR}/nectar_assets/src
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/include ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/include)
     set_source_files_properties(${NECTAR_LIBS_DIR}/nectar_assets/src/charpack.cpp PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/include;${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
     # Versión que el launcher compara con el último release de GitHub para
@@ -1351,6 +1377,10 @@ if(PIKMIN_BUILD_LAUNCHER)
     endif()
     target_include_directories(pikmin_launcher PRIVATE ${SDL2_INCLUDE_DIRS})
     target_link_libraries(pikmin_launcher PRIVATE pikmin_disc_image nectar_paths ${SDL2_LIBRARIES} Threads::Threads)
+    if(APPLE)
+        # pc_mac_disable_press_and_hold calls the Objective-C runtime directly.
+        target_link_libraries(pikmin_launcher PRIVATE "-framework Foundation")
+    endif()
     if (WIN32)
         # Diálogo de archivo clásico, selector de carpeta del shell y COM.
         target_link_libraries(pikmin_launcher PRIVATE comdlg32 ole32 shell32 uuid winhttp)
@@ -1398,6 +1428,36 @@ if(PIKMIN_BUILD_TESTS AND PIKMIN_BUILD_LAUNCHER)
     target_compile_options(install_directory_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME install_directory_test COMMAND install_directory_test)
 
+    # An imported save must carry the identity the game looks for (no disc)
+    add_executable(card_identity_test pc_port/dolphin_stubs/card_identity_test.cpp
+        pc_port/dolphin_stubs/card_stubs.cpp
+        pc_port/dolphin_stubs/pc_card_save_root.cpp
+        pc_port/launcher/gci_save_import.cpp)
+    target_include_directories(card_identity_test PRIVATE pc_port/launcher)
+    target_compile_options(card_identity_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME card_identity_test COMMAND card_identity_test)
+
+    # Botón Content del launcher (mapas, campañas y personajes).
+    add_executable(content_manager_test pc_port/launcher/content_manager_test.cpp
+        pc_port/launcher/content_manager.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/map_json.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/i18n.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/campaign.cpp
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/src/pack.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/charpack.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mod.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/gen.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/image.cpp
+        ${NECTAR_LIBS_DIR}/nectar_assets/src/mesh_mod.cpp
+        pc_port/launcher/bti_decode.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/pc_port/launcher/content_manager_stb.cpp)
+    set_property(TARGET content_manager_test PROPERTY INCLUDE_DIRECTORIES "")
+    target_include_directories(content_manager_test PRIVATE pc_port/launcher ${NECTAR_LIBS_DIR}/nectar_assets/include
+        ${NECTAR_LIBS_DIR}/nectar_assets/src
+        ${NECTAR_LIBS_DIR}/nectar_mapcore/include ${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+    add_test(NAME content_manager_test COMMAND content_manager_test)
+
     add_executable(install_note_layout_test pc_port/launcher/install_note_layout_test.cpp
         pc_port/launcher/install_note_layout.cpp)
     target_include_directories(install_note_layout_test PRIVATE pc_port/launcher ${PC_PORT_DIR})
@@ -1415,6 +1475,9 @@ if(PIKMIN_BUILD_TESTS AND PIKMIN_BUILD_LAUNCHER)
         ${CMAKE_CURRENT_SOURCE_DIR}/pc_port/launcher
         ${SDL2_INCLUDE_DIRS})
     target_link_libraries(install_dialog_snapshot PRIVATE nectar_paths ${SDL2_LIBRARIES} Threads::Threads)
+    if(APPLE)
+        target_link_libraries(install_dialog_snapshot PRIVATE "-framework Foundation")
+    endif()
     if (WIN32)
         target_link_libraries(install_dialog_snapshot PRIVATE comdlg32 ole32 shell32 uuid winhttp)
     endif()
@@ -1431,6 +1494,9 @@ if(PIKMIN_BUILD_TESTS AND PIKMIN_BUILD_LAUNCHER)
         ${CMAKE_CURRENT_SOURCE_DIR}/pc_port/launcher
         ${SDL2_INCLUDE_DIRS})
     target_link_libraries(installer_ui_test PRIVATE nectar_paths ${SDL2_LIBRARIES} Threads::Threads)
+    if(APPLE)
+        target_link_libraries(installer_ui_test PRIVATE "-framework Foundation")
+    endif()
     if (WIN32)
         target_link_libraries(installer_ui_test PRIVATE comdlg32 ole32 shell32 uuid winhttp)
     endif()
@@ -1653,6 +1719,11 @@ if(PIKMIN_BUILD_TESTS)
     target_compile_options(pc_gx_xf_load_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_gx_xf_load_test COMMAND pc_gx_xf_load_test)
 
+    # How the finished frame reaches the window (header only, no GL)
+    add_executable(pc_present_path_test pc_port/gl/pc_present_path_test.cpp)
+    target_compile_options(pc_present_path_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_present_path_test COMMAND pc_present_path_test)
+
     # Co-op formation (C-stick swarm) sound arbitration (header only, no audio engine)
     add_executable(pc_formation_arbiter_test pc_port/audio/pc_formation_arbiter_test.cpp)
     target_compile_options(pc_formation_arbiter_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
@@ -1675,6 +1746,12 @@ if(PIKMIN_BUILD_TESTS)
     target_compile_options(pc_menu_pad_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_menu_pad_test COMMAND pc_menu_pad_test)
 
+    # Android merged-gamepad names versus desktop motion nodes (issue #213)
+    add_executable(pc_pad_filter_test pc_port/pc_pad_filter_test.cpp)
+    target_include_directories(pc_pad_filter_test PRIVATE pc_port)
+    target_compile_options(pc_pad_filter_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_pad_filter_test COMMAND pc_pad_filter_test)
+
     # GameCube PADClamp (no window). Links the decomp translation unit.
     add_executable(pc_pad_clamp_test pc_port/pc_pad_clamp_test.cpp src/pad/Padclamp.c)
     target_include_directories(pc_pad_clamp_test PRIVATE include pc_port)
@@ -1692,11 +1769,27 @@ if(PIKMIN_BUILD_TESTS)
     target_compile_options(pc_day_end_skip_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_day_end_skip_test COMMAND pc_day_end_skip_test)
 
+    # Carry counter colours, GameCube or Pikmin 2 style (header only, no disc)
+    add_executable(pc_carry_gauge_colour_test pc_port/pc_carry_gauge_colour_test.cpp)
+    target_include_directories(pc_carry_gauge_colour_test PRIVATE pc_port)
+    target_compile_options(pc_carry_gauge_colour_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_carry_gauge_colour_test COMMAND pc_carry_gauge_colour_test)
+
     # Text window presses through the menu translator (no game needed)
     add_executable(pc_text_window_press_test pc_port/pc_text_window_press_test.cpp pc_port/pc_menu_pad.cpp)
     target_include_directories(pc_text_window_press_test PRIVATE ${SDL2_INCLUDE_DIRS} pc_port)
     target_compile_options(pc_text_window_press_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_text_window_press_test COMMAND pc_text_window_press_test)
+
+    # Where the game log goes on Windows: launcher, pipe or terminal
+    if(WIN32)
+        add_executable(pc_crash_log_test pc_port/pc_crash_log_test.cpp pc_port/pc_crash.cpp)
+        target_include_directories(pc_crash_log_test PRIVATE pc_port)
+        target_compile_options(pc_crash_log_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/pc_crash_log_test_run")
+        add_test(NAME pc_crash_log_test COMMAND pc_crash_log_test
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/pc_crash_log_test_run")
+    endif()
 
     # Permadeath save block (no game needed)
     add_executable(pc_permadeath_test pc_port/pc_permadeath_test.cpp pc_port/pc_permadeath.cpp src/sysCommon/stream.cpp src/sysCommon/string.cpp)
@@ -1927,6 +2020,27 @@ if(PIKMIN_BUILD_TESTS)
     target_compile_options(pc_diary_misc_pool_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_diary_misc_pool_test COMMAND pc_diary_misc_pool_test)
 
+    # Bubbles and ship suction with every effect slot in use (no disc or window)
+    add_executable(pc_effect_slots_test
+        pc_port/pc_effect_slots_test.cpp
+        src/plugPikiKando/uteffect.cpp)
+    target_include_directories(pc_effect_slots_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/Dolphin
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/Dolphin/OS
+        ${PC_PORT_DIR})
+    target_compile_options(pc_effect_slots_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_effect_slots_test COMMAND pc_effect_slots_test)
+
+    # Day report graph: one line per Pikmin colour, in that colour (no disc or window)
+    add_executable(pc_population_graph_test
+        pc_port/pc_population_graph_test.cpp
+        src/plugPikiOgawa/ogGraph.cpp)
+    target_include_directories(pc_population_graph_test BEFORE PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/pc_port/population_graph_stubs)
+    target_compile_options(pc_population_graph_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_population_graph_test COMMAND pc_population_graph_test)
+
     # Touch control layer: simulated fingers in, PAD_* buttons and stick out.
     # Renderer, window and settings are stubbed (tests/pc_touch_test_stubs.cpp),
     # so it needs no GPU, window or art. The layer is only built with
@@ -1945,6 +2059,15 @@ if(PIKMIN_BUILD_TESTS)
         set_tests_properties(pc_touch_test PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     endif()
+
+    # Card calls against a save folder the system refuses to examine.
+    add_executable(pc_card_folder_error_test
+        ../../tests/pc_card_folder_error_test.cpp
+        pc_port/dolphin_stubs/card_stubs.cpp
+        pc_port/dolphin_stubs/pc_card_save_root.cpp)
+    target_include_directories(pc_card_folder_error_test PRIVATE pc_port)
+    target_compile_options(pc_card_folder_error_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_card_folder_error_test COMMAND pc_card_folder_error_test)
 
     # Photo mode camera convention (no stage needed)
     add_executable(pc_photo_mode_test pc_port/pc_photo_mode_test.cpp pc_port/pc_photo_mode.cpp)
@@ -1986,11 +2109,23 @@ if(PIKMIN_BUILD_TESTS)
     target_compile_options(pc_seed_landing_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_seed_landing_test COMMAND pc_seed_landing_test)
 
+    # Cutscene camera between two whole frames at a cut (no disc or window).
+    add_executable(pc_cine_cut_hold_test pc_port/pc_cine_cut_hold_test.cpp)
+    target_include_directories(pc_cine_cut_hold_test PRIVATE pc_port)
+    target_compile_options(pc_cine_cut_hold_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_cine_cut_hold_test COMMAND pc_cine_cut_hold_test)
+
     # Breakable-wall sides stay after the sink animation (no disc or window).
     add_executable(pc_wall_sides_test pc_port/pc_wall_sides_test.cpp)
     target_include_directories(pc_wall_sides_test PRIVATE pc_port)
     target_compile_options(pc_wall_sides_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_wall_sides_test COMMAND pc_wall_sides_test)
+
+    # Blues Only In Water: which shores stop the squad (no map or window)
+    add_executable(pc_shore_probe_test pc_port/pc_shore_probe_test.cpp)
+    target_include_directories(pc_shore_probe_test PRIVATE pc_port)
+    target_compile_options(pc_shore_probe_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_shore_probe_test COMMAND pc_shore_probe_test)
 
     # Title screen and main menu clicks (no window, no disc)
     add_executable(pc_menu_click_test pc_port/pc_menu_click_test.cpp pc_port/pc_menu_click.cpp)
@@ -2253,6 +2388,13 @@ if(PIKMIN_BUILD_TESTS)
     target_include_directories(pc_coop_switch_test PRIVATE pc_port)
     target_compile_options(pc_coop_switch_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
     add_test(NAME pc_coop_switch_test COMMAND pc_coop_switch_test)
+
+    # Co-op onion enter: a cutscene whistle must not send the other captain's
+    # squad into ActEnter (upstream crash #348, "karl caught a cold").
+    add_executable(pc_squad_enter_test pc_port/pc_squad_enter_test.cpp)
+    target_include_directories(pc_squad_enter_test PRIVATE pc_port)
+    target_compile_options(pc_squad_enter_test PRIVATE ${NATIVE_COMPILE_OPTIONS})
+    add_test(NAME pc_squad_enter_test COMMAND pc_squad_enter_test)
 
     # PKNI input-file format, yaw quantisation and the per-tick yaw and local slots.
     add_executable(pc_input_log_test

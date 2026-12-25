@@ -210,6 +210,13 @@ std::vector<std::uint8_t> fromBase64(const std::string& in)
 	return out;
 }
 
+MapMaterial mapMaterial(const DocMaterial& dm, bool floor)
+{
+	const std::uint32_t attr = std::uint32_t(dm.attribute) << 29;
+	// Suelos con el bit 25 como la hierba de practice.mod; paredes sin él.
+	return MapMaterial { dm.source, dm.index, floor ? attr | 0x02000000u : attr, float(dm.uvScale) };
+}
+
 DocMaterial parseMaterial(const json& j)
 {
 	DocMaterial m;
@@ -371,6 +378,23 @@ void parseDoc(const json& root, MapDoc& m)
 		d.surface = p.at("surface").get<double>();
 		m.ponds.push_back(d);
 	}
+	for (const json& b : root.value("blocks", json::array())) {
+		DocBlock d;
+		d.kind = b.value("kind", std::string("ground"));
+		if (d.kind != "ground" && d.kind != "wall" && d.kind != "water") throw std::runtime_error(tr("bloque de tipo desconocido: ") + d.kind);
+		const json& o = b.at("pos");
+		d.x           = o.at(0).get<double>();
+		d.y           = o.at(1).get<double>();
+		d.z           = o.at(2).get<double>();
+		const json& z = b.at("size");
+		d.sx          = z.at(0).get<double>();
+		d.sy          = z.at(1).get<double>();
+		d.sz          = z.at(2).get<double>();
+		d.ry          = b.value("rotY", 0.0);
+		if (b.contains("material")) d.material = parseMaterial(b.at("material"));
+		if (d.sx <= 0 || d.sy <= 0 || d.sz <= 0) throw std::runtime_error(tr("bloque con un lado de tamaño cero"));
+		m.blocks.push_back(d);
+	}
 	m.course = root.value("course", std::string());
 	for (const json& gj : root.value("gens", json::array())) {
 		DocGen g;
@@ -400,6 +424,17 @@ void parseDoc(const json& root, MapDoc& m)
 		d.scale   = p.value("scale", 1.0);
 		d.collide = p.value("collide", true);
 		d.ground  = p.value("ground", false);
+		d.visible = p.value("visible", true);
+		d.importScale = p.value("importScale", 0.0);
+		if (p.contains("paint")) {
+			const json& pj = p.at("paint");
+			for (const json& mj : pj.value("palette", json::array())) d.paintPalette.push_back(parseMaterial(mj));
+			if (d.paintPalette.size() > 255) throw std::runtime_error(tr("pintura: más de 255 materiales en una malla"));
+			d.paint = fromBase64(pj.at("tris").get<std::string>());
+			for (std::uint8_t k : d.paint) {
+				if (k > d.paintPalette.size()) throw std::runtime_error(tr("pintura: un triángulo usa un material que no está en su lista"));
+			}
+		}
 		m.props.push_back(d);
 	}
 
@@ -868,7 +903,7 @@ bool expandMap(const MapDoc& d, MapData& m, std::string& error, bool validate)
 		m.course    = d.course;
 		{
 			// Generadores del escenario: a su .gen, con la posición del editor.
-			std::vector<std::vector<std::uint8_t>> def, plants;
+			std::vector<std::vector<std::uint8_t>> def, init, plants;
 			auto emit = [&](const DocGen& g) {
 				std::vector<std::uint8_t> raw = fromBase64(g.data);
 				if (raw.size() < kGenPosOffset + 12) throw std::runtime_error(tr("generador roto"));
@@ -878,7 +913,10 @@ bool expandMap(const MapDoc& d, MapData& m, std::string& error, bool validate)
 					std::memcpy(&v, &pos[k], 4);
 					for (int b = 0; b < 4; b++) raw[kGenPosOffset + std::size_t(k) * 4 + std::size_t(b)] = std::uint8_t(v >> (24 - 8 * b));
 				}
-				(g.file == "plants" ? plants : def).push_back(std::move(raw));
+				// Los que guardan su estado (bit 0 de carryOver, GENCARRY_SaveGenerator) van
+				// a init.gen: en default.gen saldrían otra vez cada día, además del guardado.
+				const bool saved = raw[15] & 1;
+				(g.file == "plants" ? plants : saved ? init : def).push_back(std::move(raw));
 				GenSettings s;
 				if (readGenSettings(g, s)) {
 					if (s.object == "teki") m.genTekis += s.maxCount();
@@ -901,6 +939,7 @@ bool expandMap(const MapDoc& d, MapData& m, std::string& error, bool validate)
 				}
 			}
 			if (!def.empty()) m.genDefault = writeGen(def);
+			if (!init.empty()) m.genInit = writeGen(init);
 			if (!plants.empty()) m.genPlants = writeGen(plants);
 		}
 		m.minX      = float(d.minX);
@@ -924,13 +963,8 @@ bool expandMap(const MapDoc& d, MapData& m, std::string& error, bool validate)
 			m.floor  = g.floor;
 			m.water  = g.water;
 			m.layers = g.layers;
-			auto mat = [](const DocMaterial& dm, bool floor) {
-				const std::uint32_t attr = std::uint32_t(dm.attribute) << 29;
-				// Suelos con el bit 25 como la hierba de practice.mod; paredes sin él.
-				return MapMaterial { dm.source, dm.index, floor ? attr | 0x02000000u : attr, float(dm.uvScale) };
-			};
-			for (const DocMaterial& dm : g.palette) m.palette.push_back(mat(dm, true));
-			m.border = mat(g.border, false);
+			for (const DocMaterial& dm : g.palette) m.palette.push_back(mapMaterial(dm, true));
+			m.border = mapMaterial(g.border, false);
 		}
 		for (int i = 0; i < 3; i++) m.sunDir[i] = float(d.sun[i]);
 		const bool twin = d.symmetric;
@@ -964,8 +998,21 @@ bool expandMap(const MapDoc& d, MapData& m, std::string& error, bool validate)
 				m.ponds.push_back(pond);
 			}
 		}
+		for (const DocBlock& b : d.blocks) {
+			const MapBlockKind kind = b.kind == "wall" ? MAPBLOCK_Wall : b.kind == "water" ? MAPBLOCK_Water : MAPBLOCK_Ground;
+			MapBlock block { kind, float(b.x), float(b.y), float(b.z), float(b.sx), float(b.sy), float(b.sz), deg(float(b.ry)),
+				             mapMaterial(b.material, kind == MAPBLOCK_Ground) };
+			m.blocks.push_back(block);
+			if (twin) {
+				block.x = -block.x;
+				block.z = -block.z;
+				block.ry += 3.14159265f;
+				m.blocks.push_back(block);
+			}
+		}
 		for (const DocProp& p : d.props) {
-			MapProp prop { p.asset, float(p.x), float(p.y), float(p.z), deg(float(p.rx)), deg(float(p.ry)), deg(float(p.rz)), float(p.scale), p.collide, p.ground };
+			MapProp prop { p.asset, float(p.x), float(p.y), float(p.z), deg(float(p.rx)), deg(float(p.ry)), deg(float(p.rz)), float(p.scale), p.collide, p.ground, p.visible, {}, p.paint };
+			for (const DocMaterial& dm : p.paintPalette) prop.paintPalette.push_back(mapMaterial(dm, p.ground));
 			m.props.push_back(prop);
 			if (twin) {
 				prop.x  = -prop.x;
@@ -1152,11 +1199,26 @@ std::string writeMapDoc(const MapDoc& d)
 	for (const DocPond& p : d.ponds) {
 		ponds.push_back({ { "center", { p.cx, p.cz } }, { "radius", { p.rx, p.rz } }, { "island", p.island }, { "depth", p.depth }, { "surface", p.surface } });
 	}
+	json blocks = json::array();
+	for (const DocBlock& b : d.blocks) {
+		blocks.push_back({ { "kind", b.kind },
+		                   { "pos", { b.x, b.y, b.z } },
+		                   { "size", { b.sx, b.sy, b.sz } },
+		                   { "rotY", b.ry },
+		                   { "material", materialJson(b.material) } });
+	}
 	json props = json::array();
 	for (const DocProp& p : d.props) {
 	{
 		json pj = { { "asset", p.asset }, { "pos", { p.x, p.y, p.z } }, { "rot", { p.rx, p.ry, p.rz } }, { "scale", p.scale }, { "collide", p.collide } };
 		if (p.ground) pj["ground"] = true;
+		if (!p.visible) pj["visible"] = false;
+		if (p.importScale > 0) pj["importScale"] = p.importScale;
+		if (!p.paintPalette.empty() && !p.paint.empty()) {
+			json palette = json::array();
+			for (const DocMaterial& m : p.paintPalette) palette.push_back(materialJson(m));
+			pj["paint"] = { { "palette", palette }, { "tris", toBase64(p.paint) } };
+		}
 		props.push_back(pj);
 	}
 	}
@@ -1249,6 +1311,7 @@ std::string writeMapDoc(const MapDoc& d)
 	}
 	root["walls"]       = walls;
 	root["ponds"]       = ponds;
+	if (!blocks.empty()) root["blocks"] = blocks;
 	root["props"]       = props;
 	root["routes"]      = { { "auto", true }, { "step", d.routeStep }, { "margin", d.routeMargin }, { "barrierX", d.barrierX }, { "passes", passes } };
 	if (!d.routeLinks.empty()) {
@@ -1587,6 +1650,7 @@ bool readGenSettings(const DocGen& g, GenSettings& out)
 	Generator gen;
 	if (!parseOne(fromBase64(g.data), gen)) return false;
 	out.object = genIdString(gen.object.kind);
+	out.item   = gen.object.name;
 	out.area   = genIdString(gen.area.kind);
 	out.type   = genIdString(gen.type.kind);
 	if (out.object == "teki") out.teki = gen.object.type;
@@ -1660,14 +1724,24 @@ const std::vector<ObjectInfo>& objectKinds()
 		{ "slope_up", "Rampa de subida", "objects/bridge/slp_u_4.mod", "Los Pikmin la construyen para subir a un sitio alto." },
 		{ "slope_down", "Rampa de bajada", "objects/bridge/slp_d_4.mod", "Los Pikmin la construyen para bajar de un sitio alto." },
 		{ "push_rock", "Bloque que se empuja", "objects/hinderrock/cube10.mod", "Hacen falta 10 Pikmin para moverlo. Tapa caminos." },
-		{ "gate_soft", "Puerta de papel", "objects/gate/gt_soft.mod", "Los Pikmin la derriban a golpes." },
-		{ "gate_hard", "Puerta de piedra", "objects/gate/gt_hard.mod", "Muy resistente: los Pikmin tardan mucho en derribarla." },
-		{ "gate_bomb", "Puerta de roca negra", "objects/gate/gt_hard.mod", "Solo se rompe con rocas bomba (Pikmin amarillos)." },
+		{ "gate_soft", "Puerta de papel blanca", "objects/gate/gt_soft.mod", "Los Pikmin la derriban a golpes." },
+		{ "gate_hard", "Puerta de papel negra", "objects/gate/gt_soft.mod", "Muy resistente: los Pikmin tardan mucho en derribarla." },
+		{ "gate_bomb", "Puerta de piedra", "objects/gate/gt_hard.mod", "Solo se rompe con rocas bomba (Pikmin amarillos)." },
 		{ "key", "Llave", "objects/key.mod", "El capitán la coge al tocarla. Sirve para abrir una puerta con cerradura." },
 		{ "key_door", "Puerta con cerradura", "objects/door.mod", "Se abre si el capitán la toca llevando una llave (y la gasta)." },
 		{ "nectar", "Fuente de néctar", "objects/fl_water/fl_water.mod", "Cae una gota de néctar de vez en cuando: los Pikmin que la beben florecen." },
 	};
 	return list;
+}
+
+float gateLife(int kind)
+{
+	switch (kind) {
+	case MAPOBJ_GateSoft: return 36.0f;
+	case MAPOBJ_GateHard: return 73.0f;
+	case MAPOBJ_GateBomb: return 120.0f;
+	default: return 0.0f;
+	}
 }
 
 const std::vector<ShipPartInfo>& shipParts()

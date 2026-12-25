@@ -1,3 +1,7 @@
+#include "pc_menu_tap.h"
+#if PIKI_PC_MENU_TAP
+#include "Dolphin/pad.h"
+#endif
 #include "og/newScreen/TitleMsg.h"
 #include "og/newScreen/ogUtil.h"
 #include "og/newScreen/AnaDemo.h"
@@ -5,6 +9,10 @@
 #include "og/Sound.h"
 #include "System.h"
 #include "Controller.h"
+
+#ifdef PIKI_PC_PORT
+extern "C" void pc_gfx_p2_2d_widen_noclip(int on);
+#endif
 
 namespace og {
 namespace newScreen {
@@ -479,6 +487,21 @@ bool ObjAnaDemo::doUpdate()
 		break;
 
 			}	case ANADEMOSTATE_IdleWait: {
+#if PIKI_PC_MENU_TAP
+		bool pcActivate = false;
+		pc_menu_plate(PAD_BUTTON_B, "B Cancel");
+		if (mMenuMgr) {
+			const int sel = mMenuMgr->pcPointerUpdate(mCurrMenuSel, &pcActivate);
+			if (sel >= 0 && sel != (int)mCurrMenuSel) {
+				mCurrMenuSel = sel;
+				mMenuMgr->select(mCurrMenuSel);
+				if (mMenuSelTitle) {
+					mMenuSelYes->blink(mCurrMenuSel == 0 ? 0.6f : 0.0f, 0.0f);
+					mMenuSelNo->blink(mCurrMenuSel == 1 ? 0.6f : 0.0f, 0.0f);
+				}
+			}
+		}
+#endif
 		if (pad->isButtonDown(Controller::PRESS_UP)) {
 			if (mCurrMenuSel > 0) {
 				mCurrMenuSel--;
@@ -518,7 +541,11 @@ bool ObjAnaDemo::doUpdate()
 					}
 				}
 			}
+#if PIKI_PC_MENU_TAP
+		} else if (pad->isButtonDown(Controller::PRESS_A) || pcActivate) {
+#else
 		} else if (pad->isButtonDown(Controller::PRESS_A)) {
+#endif
 			if (mMenuMgr)
 				mMenuMgr->killCursor();
 			if (mCurrMenuSel == 0) {
@@ -650,12 +677,19 @@ void ObjAnaDemo::doDraw(Graphics& gfx)
 	if (mState != 0) {
 		J2DPerspGraph* graf         = &gfx.mPerspGraph;
 		P2DScreen::Mgr_tuning* scrn = mScreen;
+#ifdef PIKI_PC_PORT
+		// Entra y sale por un lado de la ventana: sin recorte a 4:3.
+		pc_gfx_p2_2d_widen_noclip(1);
+#endif
 		if (scrn) {
 			scrn->draw(gfx, *graf);
 		}
 		if (mMenuMgr) {
 			mMenuMgr->draw(graf);
 		}
+#ifdef PIKI_PC_PORT
+		pc_gfx_p2_2d_widen_noclip(0);
+#endif
 	}
 }
 
