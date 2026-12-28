@@ -612,6 +612,12 @@ save_read_only="${NECTAR_SAVE_READ_ONLY:-0}"
 app="${dest}/Open Nectar Test.app"
 mkdir -p "${build_dir}" "${data_home}"
 
+# Ninja keeps build folders about five times smaller than Makefiles, which store
+# every header dependency three times. CMake reads this only for a new folder.
+if command -v ninja >/dev/null 2>&1; then
+    export CMAKE_GENERATOR="${CMAKE_GENERATOR:-Ninja}"
+fi
+
 cache_flags=()
 if command -v ccache >/dev/null 2>&1; then
     cache_flags+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
